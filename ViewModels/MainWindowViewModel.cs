@@ -1,0 +1,1563 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using VpnCampusGuard.Themes;
+using VpnCampusGuard.Contracts;
+
+namespace VpnCampusGuard.ViewModels;
+
+/// <summary>
+/// 主设置与状态面板窗口视图模型，覆盖 5 个功能页的数据模型与交互命令。
+/// </summary>
+public sealed class MainWindowViewModel : ObservableObject
+{
+    private readonly IGuardCoordinator _coordinator;
+    private readonly Action _resetFloatingPositionAction;
+    private readonly Action<bool> _setFloatingVisibleAction;
+    private readonly Action<bool> _setFloatingLockedAction;
+    private readonly Action<bool> _setFloatingMiniMascotModeAction;
+    private readonly Action<bool> _setMascotBubbleEnabledAction;
+    private readonly Action<double> _previewFloatingOpacityAction;
+
+    private readonly AppConfig _workingConfig;
+    private ConflictActionMode _savedConflictMode;
+
+    private string _overallStatusBadge = "守护正常";
+    private string _specialNetworkSummary = "正在检测...";
+    private string _vpnSummary = "正在检测...";
+    private string _systemProxySummary = "未启用";
+    private string _locationWarningText = string.Empty;
+    private bool _hasLocationWarning;
+    private string _pauseBannerText = string.Empty;
+    private bool _isPaused;
+    private string _dataDirectoryText = string.Empty;
+    private string _logsDirectoryText = string.Empty;
+    private string _statusMessage = "就绪";
+
+    private SpecialNetworkRuleEditor? _selectedSpecialRule;
+    private string _newProcessPattern = string.Empty;
+    private string _newProcessDisplayName = string.Empty;
+    private bool _newProcessForceTrigger;
+    private string _newAutoHidePattern = string.Empty;
+    private string _newAutoHideDisplayName = string.Empty;
+    private AutoHideAppMatchMode _newAutoHideMatchMode;
+    private string _excludedFullscreenProcessesText;
+    private bool _isAutoHiddenByApp;
+    private string _autoHideSummary = string.Empty;
+    private string _logFilterSeverity = "全部";
+
+    public MainWindowViewModel(
+        IGuardCoordinator coordinator,
+        Action resetFloatingPositionAction,
+        Action<bool> setFloatingVisibleAction,
+        Action<bool> setFloatingLockedAction,
+        Action<bool> setFloatingMiniMascotModeAction,
+        Action<bool> setMascotBubbleEnabledAction,
+        Action<double> previewFloatingOpacityAction)
+    {
+        _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _resetFloatingPositionAction = resetFloatingPositionAction;
+        _setFloatingVisibleAction = setFloatingVisibleAction;
+        _setFloatingLockedAction = setFloatingLockedAction;
+        _setFloatingMiniMascotModeAction = setFloatingMiniMascotModeAction;
+        _setMascotBubbleEnabledAction = setMascotBubbleEnabledAction;
+        _previewFloatingOpacityAction = previewFloatingOpacityAction;
+        _workingConfig = coordinator.CurrentConfig.Clone();
+        _excludedFullscreenProcessesText = string.Join(", ", _workingConfig.AutoHide.ExcludedFullscreenProcesses);
+
+        ToggleThemeCommand = new RelayCommand(() => ChangeTheme(IsDarkTheme ? AppThemeMode.Light : AppThemeMode.Dark));
+        OpenOnboardingCommand = new RelayCommand(() => OpenOnboardingRequested?.Invoke());
+        ForceScanCommand = new AsyncRelayCommand(ForceScanAsync);
+        EmergencyClearProxyCommand = new AsyncRelayCommand(EmergencyClearProxyAsync);
+        ManualCloseVpnCommand = new AsyncRelayCommand(ManualCloseVpnAsync);
+        UnlockAllNetworkLocksCommand = new AsyncRelayCommand(async () =>
+        {
+            var result = await UnlockAllNetworkLocksAsync();
+            StatusMessage = result.Message;
+        });
+        ResolveWiredLinkDownCloseCommand = new AsyncRelayCommand(async () =>
+        {
+            var result = await ResolveWiredLinkDownAsync(true);
+            StatusMessage = result.Message;
+        });
+        ResolveWiredLinkDownKeepCommand = new AsyncRelayCommand(async () =>
+        {
+            var result = await ResolveWiredLinkDownAsync(false);
+            StatusMessage = result.Message;
+        });
+        ResumeMonitoringCommand = new RelayCommand(() =>
+        {
+            _coordinator.ResumeMonitoring();
+            StatusMessage = "已恢复实时互斥监控";
+        });
+
+        AddSpecialRuleCommand = new RelayCommand(AddSpecialRule);
+        DeleteSpecialRuleCommand = new RelayCommand(DeleteSelectedSpecialRule, () => SelectedSpecialRule is not null);
+        SaveAllConfigCommand = new AsyncRelayCommand(SaveConfigAsync);
+        AddManualProcessRuleCommand = new RelayCommand(AddManualProcessRule);
+        RemoveProcessRuleCommand = new RelayCommand(obj =>
+        {
+            if (obj is VpnProcessRuleEditor editor)
+            {
+                ProcessRules.Remove(editor);
+            }
+        });
+        RestoreDefaultProcessRulesCommand = new RelayCommand(RestoreDefaultProcessRules);
+        AddAutoHideRuleCommand = new RelayCommand(AddManualAutoHideRule);
+        RemoveAutoHideRuleCommand = new RelayCommand(obj =>
+        {
+            if (obj is AutoHideAppRuleEditor editor)
+                AutoHideRules.Remove(editor);
+        });
+
+        RefreshAdaptersCommand = new RelayCommand(RefreshAdapterInventory);
+        RefreshWiredAdaptersCommand = new RelayCommand(() => OnPropertyChanged(nameof(PhysicalWiredAdapters)));
+        SetAdapterOverrideCommand = new RelayCommand(SetAdapterOverride);
+
+        ResetFloatingPositionCommand = new RelayCommand(() =>
+        {
+            _resetFloatingPositionAction();
+            StatusMessage = "悬浮窗已重置到右下角默认位置";
+        });
+        ToggleAutoStartCommand = new AsyncRelayCommand(ToggleAutoStartAsync);
+
+        ClearLogsCommand = new RelayCommand(() =>
+        {
+            _coordinator.ClearLogs();
+            ReloadLogs();
+            StatusMessage = "已清空内存日志列表";
+        });
+        OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
+        OpenLogsDirectoryCommand = new RelayCommand(OpenLogsDirectory);
+
+        _savedConflictMode = _workingConfig.ConflictMode;
+        foreach (var rule in _workingConfig.SpecialNetwork.Rules)
+            SpecialNetworkRules.Add(SpecialNetworkRuleEditor.FromModel(rule));
+        SelectedSpecialRule = SpecialNetworkRules.FirstOrDefault();
+        foreach (var process in _workingConfig.VpnDetection.ProcessRules)
+            ProcessRules.Add(VpnProcessRuleEditor.FromModel(process));
+        TrackEditors(SpecialNetworkRules);
+        TrackEditors(ProcessRules);
+        foreach (var rule in _workingConfig.AutoHide.CustomBlockRules)
+            AutoHideRules.Add(AutoHideAppRuleEditor.FromModel(rule));
+        TrackEditors(AutoHideRules);
+        PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(SpecialNetworkEnabled) or nameof(IsTrafficTakeoverMode)
+                or nameof(DetectSystemProxy) or nameof(DetectVirtualAdapters) or nameof(DetectProcesses)
+                or nameof(PlayAlertSound) or nameof(FloatingOpacity)
+                or nameof(HideOnFullscreenOrGame) or nameof(EnableCustomBlockList) or nameof(FullscreenScope)
+                or nameof(SilenceUrgentAlertsDuringAutoHide) or nameof(ExcludedFullscreenProcessesText)
+                or nameof(PollingIntervalSeconds) or nameof(DebounceConfirmMs) or nameof(KeepAliveWatchdogEnabled))
+                MarkEdited();
+        };
+        RefreshAdapterInventory();
+        ReloadLogs();
+    }
+
+    private long _draftRevision;
+    private long _savedRevision;
+    public string AppVersionDisplay => AppVersionInfo.DisplayVersion;
+    public bool HasPendingChanges => _draftRevision != _savedRevision || _workingConfig.ConflictMode != _savedConflictMode;
+
+    public AsyncRelayCommand UnlockAllNetworkLocksCommand { get; }
+    public AsyncRelayCommand ResolveWiredLinkDownCloseCommand { get; }
+    public AsyncRelayCommand ResolveWiredLinkDownKeepCommand { get; }
+    public RelayCommand RefreshWiredAdaptersCommand { get; }
+    public bool PreemptiveLockEnabled
+    {
+        get => _workingConfig.PreemptiveLock.Enabled;
+        set { if (_workingConfig.PreemptiveLock.Enabled != value) { _workingConfig.PreemptiveLock.Enabled = value; OnPropertyChanged(); MarkEdited(); } }
+    }
+    public bool LockWifiEnabled
+    {
+        get => _workingConfig.PreemptiveLock.LockWifiEnabled;
+        set { if (_workingConfig.PreemptiveLock.LockWifiEnabled != value) { _workingConfig.PreemptiveLock.LockWifiEnabled = value; OnPropertyChanged(); MarkEdited(); } }
+    }
+    public bool LockWiredEnabled
+    {
+        get => _workingConfig.PreemptiveLock.LockWiredEnabled;
+        set { if (_workingConfig.PreemptiveLock.LockWiredEnabled != value) { _workingConfig.PreemptiveLock.LockWiredEnabled = value; OnPropertyChanged(); MarkEdited(); } }
+    }
+    public bool LockOnVpnStandby
+    {
+        get => _workingConfig.PreemptiveLock.LockOnVpnStandby;
+        set { if (_workingConfig.PreemptiveLock.LockOnVpnStandby != value) { _workingConfig.PreemptiveLock.LockOnVpnStandby = value; OnPropertyChanged(); MarkEdited(); } }
+    }
+
+    private void MarkEdited()
+    {
+        _draftRevision++;
+        OnPropertyChanged(nameof(HasPendingChanges));
+    }
+
+    private void TrackEditors<T>(ObservableCollection<T> editors) where T : ObservableObject
+    {
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => MarkEdited();
+        foreach (var item in editors) item.PropertyChanged += Changed;
+        editors.CollectionChanged += (_, e) =>
+        {
+            if (e.OldItems is not null)
+                foreach (T item in e.OldItems) item.PropertyChanged -= Changed;
+            if (e.NewItems is not null)
+                foreach (T item in e.NewItems) item.PropertyChanged += Changed;
+            MarkEdited();
+        };
+    }
+
+    // === 总览页集合 ===
+    public ObservableCollection<PhysicalNetworkAdapterInfo> ActivePhysicalAdapters { get; } = new();
+    public ObservableCollection<VirtualAdapterStatus> ActiveVpnAdapters { get; } = new();
+    public ObservableCollection<DetectedProcessInfo> MatchedVpnProcesses { get; } = new();
+
+    // === 规则编辑集合 ===
+    public ObservableCollection<SpecialNetworkRuleEditor> SpecialNetworkRules { get; } = new();
+    public ObservableCollection<VpnProcessRuleEditor> ProcessRules { get; } = new();
+    public ObservableCollection<NetworkAdapterInventoryRow> AllNetworkAdapters { get; } = new();
+
+    // === 日志集合（最新在顶部）===
+    public ObservableCollection<GuardLogEntry> VisibleLogs { get; } = new();
+    private readonly List<GuardLogEntry> _allCachedLogs = new();
+
+    // === 命令 ===
+    public AsyncRelayCommand ForceScanCommand { get; }
+    public AsyncRelayCommand EmergencyClearProxyCommand { get; }
+    public AsyncRelayCommand ManualCloseVpnCommand { get; }
+    public RelayCommand ResumeMonitoringCommand { get; }
+
+    public RelayCommand AddSpecialRuleCommand { get; }
+    public RelayCommand DeleteSpecialRuleCommand { get; }
+    public AsyncRelayCommand SaveAllConfigCommand { get; }
+
+    public RelayCommand AddManualProcessRuleCommand { get; }
+    public RelayCommand RemoveProcessRuleCommand { get; }
+    public RelayCommand RestoreDefaultProcessRulesCommand { get; }
+    public RelayCommand RefreshAdaptersCommand { get; }
+    public RelayCommand SetAdapterOverrideCommand { get; }
+
+    public RelayCommand ResetFloatingPositionCommand { get; }
+    public AsyncRelayCommand ToggleAutoStartCommand { get; }
+    public RelayCommand ClearLogsCommand { get; }
+    public RelayCommand OpenDataDirectoryCommand { get; }
+    public RelayCommand OpenLogsDirectoryCommand { get; }
+
+    // === 总览状态属性 ===
+    public string OverallStatusBadge
+    {
+        get => _overallStatusBadge;
+        private set => SetProperty(ref _overallStatusBadge, value);
+    }
+
+    public string SpecialNetworkSummary
+    {
+        get => _specialNetworkSummary;
+        private set => SetProperty(ref _specialNetworkSummary, value);
+    }
+
+    public string VpnSummary
+    {
+        get => _vpnSummary;
+        private set => SetProperty(ref _vpnSummary, value);
+    }
+
+    public string SystemProxySummary
+    {
+        get => _systemProxySummary;
+        private set => SetProperty(ref _systemProxySummary, value);
+    }
+
+    public string LocationWarningText
+    {
+        get => _locationWarningText;
+        private set => SetProperty(ref _locationWarningText, value);
+    }
+
+    public bool HasLocationWarning
+    {
+        get => _hasLocationWarning;
+        private set => SetProperty(ref _hasLocationWarning, value);
+    }
+
+    public string PauseBannerText
+    {
+        get => _pauseBannerText;
+        private set => SetProperty(ref _pauseBannerText, value);
+    }
+
+    public bool IsPaused
+    {
+        get => _isPaused;
+        private set => SetProperty(ref _isPaused, value);
+    }
+
+    public string DataDirectoryText
+    {
+        get => _dataDirectoryText;
+        private set => SetProperty(ref _dataDirectoryText, value);
+    }
+
+    public string LogsDirectoryText
+    {
+        get => _logsDirectoryText;
+        private set => SetProperty(ref _logsDirectoryText, value);
+    }
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        set => SetProperty(ref _statusMessage, value);
+    }
+
+    // === 专门网络配置属性 ===
+    public bool SpecialNetworkEnabled
+    {
+        get => _workingConfig.SpecialNetwork.Enabled;
+        set
+        {
+            if (_workingConfig.SpecialNetwork.Enabled != value)
+            {
+                _workingConfig.SpecialNetwork.Enabled = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public SpecialNetworkRuleEditor? SelectedSpecialRule
+    {
+        get => _selectedSpecialRule;
+        set
+        {
+            if (SetProperty(ref _selectedSpecialRule, value))
+            {
+                DeleteSpecialRuleCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    // === VPN 规则配置属性 ===
+    public bool IsTrafficTakeoverMode
+    {
+        get => _workingConfig.VpnDetectionMode == VpnDetectionMode.TrafficTakeoverOnly;
+        set
+        {
+            if (value && _workingConfig.VpnDetectionMode != VpnDetectionMode.TrafficTakeoverOnly)
+            {
+                _workingConfig.VpnDetectionMode = VpnDetectionMode.TrafficTakeoverOnly;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsProcessPresenceMode));
+            }
+        }
+    }
+
+    public bool IsProcessPresenceMode
+    {
+        get => _workingConfig.VpnDetectionMode == VpnDetectionMode.ProcessPresenceTriggers;
+        set
+        {
+            if (value && _workingConfig.VpnDetectionMode != VpnDetectionMode.ProcessPresenceTriggers)
+            {
+                _workingConfig.VpnDetectionMode = VpnDetectionMode.ProcessPresenceTriggers;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsTrafficTakeoverMode));
+            }
+        }
+    }
+
+    public bool DetectSystemProxy
+    {
+        get => _workingConfig.VpnDetection.DetectSystemProxy;
+        set
+        {
+            if (_workingConfig.VpnDetection.DetectSystemProxy != value)
+            {
+                _workingConfig.VpnDetection.DetectSystemProxy = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool DetectVirtualAdapters
+    {
+        get => _workingConfig.VpnDetection.DetectVirtualAdapters;
+        set
+        {
+            if (_workingConfig.VpnDetection.DetectVirtualAdapters != value)
+            {
+                _workingConfig.VpnDetection.DetectVirtualAdapters = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool DetectProcesses
+    {
+        get => _workingConfig.VpnDetection.DetectProcesses;
+        set
+        {
+            if (_workingConfig.VpnDetection.DetectProcesses != value)
+            {
+                _workingConfig.VpnDetection.DetectProcesses = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string NewProcessPattern
+    {
+        get => _newProcessPattern;
+        set => SetProperty(ref _newProcessPattern, value);
+    }
+
+    public string NewProcessDisplayName
+    {
+        get => _newProcessDisplayName;
+        set => SetProperty(ref _newProcessDisplayName, value);
+    }
+
+    public bool NewProcessForceTrigger
+    {
+        get => _newProcessForceTrigger;
+        set => SetProperty(ref _newProcessForceTrigger, value);
+    }
+
+    // === 常规与外观配置属性 ===
+    public bool IsAutoCloseConflictMode
+    {
+        get => _workingConfig.ConflictMode == ConflictActionMode.AutoCloseVpnAndClearProxy;
+        set
+        {
+            if (value && _workingConfig.ConflictMode != ConflictActionMode.AutoCloseVpnAndClearProxy)
+            {
+                _workingConfig.ConflictMode = ConflictActionMode.AutoCloseVpnAndClearProxy;
+                OnPropertyChanged(nameof(HasPendingChanges));
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
+            }
+        }
+    }
+
+    public bool IsAlertOnlyConflictMode
+    {
+        get => _workingConfig.ConflictMode == ConflictActionMode.AlertOnly;
+        set
+        {
+            if (value && _workingConfig.ConflictMode != ConflictActionMode.AlertOnly)
+            {
+                _workingConfig.ConflictMode = ConflictActionMode.AlertOnly;
+                OnPropertyChanged(nameof(HasPendingChanges));
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsAutoCloseConflictMode));
+            }
+        }
+    }
+
+    public bool PlayAlertSound
+    {
+        get => _workingConfig.PlayAlertSound;
+        set
+        {
+            if (_workingConfig.PlayAlertSound != value)
+            {
+                _workingConfig.PlayAlertSound = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool HideOnFullscreenOrGame
+    {
+        get => _workingConfig.AutoHide.HideOnFullscreenOrGame;
+        set
+        {
+            if (_workingConfig.AutoHide.HideOnFullscreenOrGame != value)
+            {
+                _workingConfig.AutoHide.HideOnFullscreenOrGame = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool EnableCustomBlockList
+    {
+        get => _workingConfig.AutoHide.EnableCustomBlockList;
+        set
+        {
+            if (_workingConfig.AutoHide.EnableCustomBlockList == value) return;
+            _workingConfig.AutoHide.EnableCustomBlockList = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public FullscreenHideScope FullscreenScope
+    {
+        get => _workingConfig.AutoHide.FullscreenScope;
+        set
+        {
+            if (_workingConfig.AutoHide.FullscreenScope == value) return;
+            _workingConfig.AutoHide.FullscreenScope = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool SilenceUrgentAlertsDuringAutoHide
+    {
+        get => _workingConfig.AutoHide.SilenceUrgentAlertsDuringAutoHide;
+        set
+        {
+            if (_workingConfig.AutoHide.SilenceUrgentAlertsDuringAutoHide == value) return;
+            _workingConfig.AutoHide.SilenceUrgentAlertsDuringAutoHide = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string ExcludedFullscreenProcessesText
+    {
+        get => _excludedFullscreenProcessesText;
+        set => SetProperty(ref _excludedFullscreenProcessesText, value);
+    }
+
+    public IReadOnlyList<AutoHideOption<FullscreenHideScope>> FullscreenScopeOptions { get; } =
+    [
+        new(FullscreenHideScope.AnyScreen, "任意屏幕全屏时隐藏"),
+        new(FullscreenHideScope.SameScreenAsFloatingWindow, "仅悬浮窗所在屏幕全屏时隐藏")
+    ];
+
+    public IReadOnlyList<AutoHideOption<AutoHideAppMatchMode>> AutoHideMatchModeOptions { get; } =
+    [
+        new(AutoHideAppMatchMode.WhenRunning, "运行即隐藏"),
+        new(AutoHideAppMatchMode.WhenForeground, "仅前台隐藏")
+    ];
+
+    public ObservableCollection<AutoHideAppRuleEditor> AutoHideRules { get; } = new();
+    public RelayCommand AddAutoHideRuleCommand { get; }
+    public RelayCommand RemoveAutoHideRuleCommand { get; }
+
+    public string NewAutoHidePattern
+    {
+        get => _newAutoHidePattern;
+        set => SetProperty(ref _newAutoHidePattern, value);
+    }
+
+    public string NewAutoHideDisplayName
+    {
+        get => _newAutoHideDisplayName;
+        set => SetProperty(ref _newAutoHideDisplayName, value);
+    }
+
+    public AutoHideAppMatchMode NewAutoHideMatchMode
+    {
+        get => _newAutoHideMatchMode;
+        set => SetProperty(ref _newAutoHideMatchMode, value);
+    }
+
+    public bool IsAutoHiddenByApp
+    {
+        get => _isAutoHiddenByApp;
+        private set => SetProperty(ref _isAutoHiddenByApp, value);
+    }
+
+    public string AutoHideSummary
+    {
+        get => _autoHideSummary;
+        private set => SetProperty(ref _autoHideSummary, value);
+    }
+
+    public bool FloatingVisible
+    {
+        get => _workingConfig.FloatingWindow.IsVisible;
+        set
+        {
+            if (_workingConfig.FloatingWindow.IsVisible != value)
+            {
+                _workingConfig.FloatingWindow.IsVisible = value;
+                OnPropertyChanged();
+                _setFloatingVisibleAction(value);
+            }
+        }
+    }
+
+    public bool FloatingLockedClickThrough
+    {
+        get => _workingConfig.FloatingWindow.IsLockedClickThrough;
+        set
+        {
+            if (_workingConfig.FloatingWindow.IsLockedClickThrough != value)
+            {
+                _workingConfig.FloatingWindow.IsLockedClickThrough = value;
+                OnPropertyChanged();
+                _setFloatingLockedAction(value);
+            }
+        }
+    }
+
+    public bool FloatingMiniMascotMode
+    {
+        get => _workingConfig.FloatingWindow.MiniMascotMode;
+        set
+        {
+            if (_workingConfig.FloatingWindow.MiniMascotMode != value)
+            {
+                _workingConfig.FloatingWindow.MiniMascotMode = value;
+                OnPropertyChanged();
+                _setFloatingMiniMascotModeAction(value);
+            }
+        }
+    }
+
+    public bool MascotBubbleEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotBubbleEnabled;
+        set
+        {
+            if (_workingConfig.FloatingWindow.MascotBubbleEnabled == value)
+                return;
+
+            _workingConfig.FloatingWindow.MascotBubbleEnabled = value;
+            OnPropertyChanged();
+            _setMascotBubbleEnabledAction(value);
+        }
+    }
+
+    public double FloatingOpacity
+    {
+        get => _workingConfig.FloatingWindow.Opacity;
+        set
+        {
+            double clamped = Math.Clamp(value, 0.35, 1.0);
+            if (Math.Abs(_workingConfig.FloatingWindow.Opacity - clamped) > 0.001)
+            {
+                _workingConfig.FloatingWindow.Opacity = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(FloatingOpacityPercentText));
+                _previewFloatingOpacityAction(clamped);
+            }
+        }
+    }
+
+    public string FloatingOpacityPercentText => $"{(int)Math.Round(FloatingOpacity * 100)}%";
+
+    public int PollingIntervalSeconds
+    {
+        get => Math.Clamp((int)Math.Round(_workingConfig.PollingIntervalMs / 1000.0), 1, 10);
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 10);
+            if (_workingConfig.PollingIntervalMs != clamped * 1000)
+            {
+                _workingConfig.PollingIntervalMs = clamped * 1000;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public int DebounceConfirmMs
+    {
+        get => Math.Clamp(_workingConfig.DebounceConfirmMs, 300, 500);
+        set
+        {
+            int clamped = Math.Clamp(value, 300, 500);
+            if (_workingConfig.DebounceConfirmMs != clamped)
+            {
+                _workingConfig.DebounceConfirmMs = clamped;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool AutoStartEnabled
+    {
+        get => _workingConfig.AutoStartEnabled;
+        private set
+        {
+            if (_workingConfig.AutoStartEnabled != value)
+            {
+                _workingConfig.AutoStartEnabled = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private string _autoStartStatusText = "正在查询计划任务…";
+    public string AutoStartStatusText
+    {
+        get => _autoStartStatusText;
+        private set => SetProperty(ref _autoStartStatusText, value);
+    }
+
+    public bool KeepAliveWatchdogEnabled
+    {
+        get => _workingConfig.KeepAliveWatchdogEnabled;
+        set
+        {
+            if (_workingConfig.KeepAliveWatchdogEnabled == value)
+                return;
+            _workingConfig.KeepAliveWatchdogEnabled = value;
+            OnPropertyChanged();
+        }
+    }
+
+    // === 日志过滤 ===
+    public IReadOnlyList<string> LogFilterOptions { get; } = new[] { "全部", "Info", "Warning", "Action", "Error" };
+
+    public string LogFilterSeverity
+    {
+        get => _logFilterSeverity;
+        set
+        {
+            if (SetProperty(ref _logFilterSeverity, value))
+            {
+                ApplyLogFilter();
+            }
+        }
+    }
+
+    public bool HasConflict { get; private set; }
+    public bool NetworkConnected { get; private set; }
+    public string NetworkDetail { get; private set; } = string.Empty;
+    public VpnDetectionState VpnState { get; private set; }
+    public string ScanTime { get; private set; } = string.Empty;
+
+    public void ApplySnapshot(GuardStateSnapshot snapshot)
+    {
+        AutoHideSummary = snapshot.IsAutoHiddenByApp
+            ? $"当前悬浮窗与桌宠已自动隐藏（{snapshot.AutoHideReasonText}）"
+            : string.Empty;
+        IsAutoHiddenByApp = snapshot.IsAutoHiddenByApp;
+        HasConflict = snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert or GuardOverallStatus.ConflictAutoHandling;
+        NetworkConnected = snapshot.SpecialNetwork.IsConnected;
+        NetworkDetail = NetworkConnected
+            ? string.Join(" · ", snapshot.SpecialNetwork.MatchedRuleNames.Concat(snapshot.SpecialNetwork.MatchedReasons))
+            : $"活动物理网卡  {snapshot.SpecialNetwork.ActivePhysicalAdapters.Count}";
+        OnPropertyChanged(nameof(NetworkDetail));
+        VpnState = snapshot.Vpn.State;
+        ScanTime = snapshot.Timestamp.LocalDateTime.ToString("HH:mm:ss");
+        OnPropertyChanged(nameof(HasConflict));
+        OnPropertyChanged(nameof(NetworkConnected));
+        OnPropertyChanged(nameof(VpnState));
+        OnPropertyChanged(nameof(ScanTime));
+        OverallStatusBadge = snapshot.OverallStatus switch
+        {
+            GuardOverallStatus.Safe => "安全守护中",
+            GuardOverallStatus.Paused => "已临时暂停",
+            GuardOverallStatus.ConflictAutoHandling => snapshot.ActiveOrRecentConflict?.Outcome == ConflictResolutionOutcome.AutoClosedSuccess
+                ? "已自动阻断冲突" : "正在处置冲突",
+            GuardOverallStatus.ConflictAlert => "冲突告警（仅强提醒）",
+            GuardOverallStatus.EscalatedAlert => "冲突熔断告警（需人工介入）",
+            _ => "运行中"
+        };
+
+        SpecialNetworkSummary = snapshot.SpecialNetwork.SummaryText;
+        VpnSummary = snapshot.Vpn.SummaryText;
+
+        var p = snapshot.Vpn.SystemProxy;
+        if (p.IsEnabled)
+        {
+            var parts = new List<string>();
+            if (p.ProxyEnableFlag && !string.IsNullOrWhiteSpace(p.ProxyServer))
+            {
+                parts.Add($"代理服务器: {p.ProxyServer}");
+            }
+            if (!string.IsNullOrWhiteSpace(p.AutoConfigUrl))
+            {
+                parts.Add($"PAC: {p.AutoConfigUrl}");
+            }
+            SystemProxySummary = parts.Count > 0 ? $"已开启（{string.Join("；", parts)}）" : "已开启";
+        }
+        else
+        {
+            SystemProxySummary = "未启用";
+        }
+
+        HasLocationWarning = snapshot.SpecialNetwork.LocationPermissionRestricted;
+        LocationWarningText = snapshot.SpecialNetwork.LocationPermissionHint
+            ?? "检测到 Windows 定位权限关闭，无法读取 Wi-Fi SSID，建议开启定位权限或补充 IP 网段/网关/DNS 规则。";
+
+        IsPaused = snapshot.IsPaused;
+        PauseBannerText = snapshot.IsPaused && snapshot.PauseUntil.HasValue
+            ? $"监控已暂停，将于 {snapshot.PauseUntil.Value.LocalDateTime:HH:mm:ss} 自动恢复"
+            : string.Empty;
+
+        DataDirectoryText = snapshot.DataDirectory;
+        LogsDirectoryText = snapshot.LogsDirectory;
+        AutoStartEnabled = snapshot.AutoStartScheduledTaskEnabled;
+        AutoStartStatusText = snapshot.AutoStartStatusText;
+        OnPropertyChanged(nameof(PreemptiveLockEnabled));
+        OnPropertyChanged(nameof(LockWifiEnabled));
+        OnPropertyChanged(nameof(LockWiredEnabled));
+        OnPropertyChanged(nameof(LockOnVpnStandby));
+        OnPropertyChanged(nameof(PreemptiveLock));
+        OnPropertyChanged(nameof(HasSkippedWildcardSsids));
+        OnPropertyChanged(nameof(SkippedWildcardSsidsText));
+        OnPropertyChanged(nameof(PhysicalWiredAdapters));
+
+        ReplaceCollection(ActivePhysicalAdapters, snapshot.SpecialNetwork.ActivePhysicalAdapters);
+        ReplaceCollection(ActiveVpnAdapters, snapshot.Vpn.ActiveVpnAdapters);
+        ReplaceCollection(MatchedVpnProcesses, snapshot.Vpn.MatchedProcesses);
+    }
+
+    // 同一份 config.json 的即时偏好与整页保存按提交顺序写入。
+    // 获取锁后再取快照，避免快速切换主题、拖动浮窗时覆盖上一次写入。
+    private readonly SemaphoreSlim _writes = new(1, 1);
+    private int _themeRevision;
+    private bool _closing;
+
+    public async Task FinishWritesAsync()
+    {
+        _closing = true;
+        await _writes.WaitAsync();
+        _writes.Release();
+    }
+
+    private async Task<OperationResult> WriteAsync(Func<Task<OperationResult>> write)
+    {
+        if (_closing) return OperationResult.Fail("正在退出");
+        await _writes.WaitAsync();
+        try { return await write(); }
+        finally { _writes.Release(); }
+    }
+
+    public Task<OperationResult> UpdatePreferenceAsync(Action<AppConfig> mutator, bool syncConflict = false) =>
+        WriteAsync(async () =>
+        {
+            var config = _coordinator.CurrentConfig;
+            mutator(config);
+            var result = await _coordinator.UpdateConfigAsync(config);
+            var saved = _coordinator.CurrentConfig;
+            _workingConfig.FloatingWindow.IsVisible = saved.FloatingWindow.IsVisible;
+            _workingConfig.FloatingWindow.IsLockedClickThrough = saved.FloatingWindow.IsLockedClickThrough;
+            _workingConfig.FloatingWindow.MiniMascotMode = saved.FloatingWindow.MiniMascotMode;
+            _workingConfig.FloatingWindow.MascotBubbleEnabled = saved.FloatingWindow.MascotBubbleEnabled;
+            _workingConfig.HasCompletedOnboarding = saved.HasCompletedOnboarding;
+            OnPropertyChanged(nameof(FloatingVisible));
+            OnPropertyChanged(nameof(FloatingLockedClickThrough));
+            OnPropertyChanged(nameof(FloatingMiniMascotMode));
+            OnPropertyChanged(nameof(MascotBubbleEnabled));
+            if (syncConflict)
+            {
+                _savedConflictMode = _workingConfig.ConflictMode = saved.ConflictMode;
+                OnPropertyChanged(nameof(HasPendingChanges));
+                OnPropertyChanged(nameof(IsAutoCloseConflictMode));
+                OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
+            }
+            if (!result.Success) StatusMessage = result.Message;
+            return result;
+        });
+
+    public PreemptiveLockStatus PreemptiveLock => _coordinator.CurrentSnapshot.PreemptiveLock;
+    public bool HasSkippedWildcardSsids => PreemptiveLock.SkippedWildcardSsids.Count > 0;
+    public string SkippedWildcardSsidsText => HasSkippedWildcardSsids
+        ? $"已跳过通配符 SSID（系统 WLAN 过滤仅支持精确名称，建议补充精确 SSID）：{string.Join("、", PreemptiveLock.SkippedWildcardSsids)}"
+        : string.Empty;
+
+    public IReadOnlyList<WiredAdapterCandidate> PhysicalWiredAdapters
+    {
+        get
+        {
+            var draftManaged = _workingConfig.PreemptiveLock.ManagedWiredAdapters
+                .Select(a => a.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var list = _coordinator.GetPhysicalWiredAdapters()
+                .Select(a => a with { IsManaged = draftManaged.Contains(a.Id) })
+                .ToList();
+            foreach (var configured in _workingConfig.PreemptiveLock.ManagedWiredAdapters)
+            {
+                if (!list.Any(a => string.Equals(a.Id, configured.Id, StringComparison.OrdinalIgnoreCase)))
+                    list.Add(new WiredAdapterCandidate(configured.Id, configured.Name, configured.Description, "已禁用或不可用", false, false, true));
+            }
+            return list.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        }
+    }
+    public void SetManagedWiredAdapter(WiredAdapterCandidate candidate, bool managed)
+    {
+        var list = _workingConfig.PreemptiveLock.ManagedWiredAdapters;
+        list.RemoveAll(a => string.Equals(a.Id, candidate.Id, StringComparison.OrdinalIgnoreCase));
+        if (managed)
+            list.Add(new ManagedWiredAdapterConfig { Id = candidate.Id, Name = candidate.Name, Description = candidate.Description });
+        MarkEdited();
+        OnPropertyChanged(nameof(PhysicalWiredAdapters));
+    }
+
+    public Task<OperationResult> UnlockAllNetworkLocksAsync() => _coordinator.UnlockAllNetworkLocksAsync();
+
+    public AppConfig GetCurrentConfigSnapshot() => _coordinator.CurrentConfig.Clone();
+
+    public void RefreshAfterOnboardingSave()
+    {
+        var saved = _coordinator.CurrentConfig;
+        _workingConfig.SpecialNetwork.Rules = saved.SpecialNetwork.Rules.Select(r => r).ToList();
+        _workingConfig.PreemptiveLock.ManagedWiredAdapters = saved.PreemptiveLock.ManagedWiredAdapters.Select(a => a).ToList();
+        _workingConfig.VpnDetection.ProcessRules = saved.VpnDetection.ProcessRules.Select(p => p).ToList();
+        ReplaceCollection(SpecialNetworkRules, saved.SpecialNetwork.Rules.Select(SpecialNetworkRuleEditor.FromModel));
+        ReplaceCollection(ProcessRules, saved.VpnDetection.ProcessRules.Select(VpnProcessRuleEditor.FromModel));
+        TrackEditors(SpecialNetworkRules);
+        TrackEditors(ProcessRules);
+        SelectedSpecialRule = SpecialNetworkRules.FirstOrDefault();
+        OnPropertyChanged(nameof(HasPendingChanges));
+        OnPropertyChanged(nameof(PhysicalWiredAdapters));
+        RefreshAdapterInventory();
+    }
+    public Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn) => _coordinator.ResolveWiredLinkDownAsync(closeVpn);
+
+    public bool IsDarkTheme
+    {
+        get => ThemeManager.Mode == AppThemeMode.Dark;
+        set { if (value) ChangeTheme(AppThemeMode.Dark); }
+    }
+
+    public bool IsLightTheme
+    {
+        get => ThemeManager.Mode == AppThemeMode.Light;
+        set { if (value) ChangeTheme(AppThemeMode.Light); }
+    }
+
+    public RelayCommand ToggleThemeCommand { get; }
+    public RelayCommand OpenOnboardingCommand { get; }
+    public event Action? OpenOnboardingRequested;
+
+    private void ApplyTheme(AppThemeMode mode)
+    {
+        ThemeManager.Apply(mode);
+        OnPropertyChanged(nameof(IsLightTheme));
+        OnPropertyChanged(nameof(IsDarkTheme));
+    }
+
+    public async void ChangeTheme(AppThemeMode mode)
+    {
+        if (ThemeManager.Mode == mode) return;
+        var revision = ++_themeRevision;
+        ApplyTheme(mode);
+        var result = await UpdatePreferenceAsync(config => config.ThemeMode = mode);
+        if (revision != _themeRevision) return;
+        if (!result.Success) ApplyTheme(_coordinator.CurrentConfig.ThemeMode);
+        StatusMessage = result.Success ? "主题已保存" : $"主题保存失败：{result.Message}";
+    }
+
+    public void AppendLog(GuardLogEntry entry)
+    {
+        if (_allCachedLogs.Any(log => log.Sequence == entry.Sequence)) return;
+        _allCachedLogs.Add(entry);
+        while (_allCachedLogs.Count > 200)
+        {
+            VisibleLogs.Remove(_allCachedLogs[0]);
+            _allCachedLogs.RemoveAt(0);
+        }
+
+        if (MatchesLogFilter(entry))
+        {
+            VisibleLogs.Insert(0, entry);
+            while (VisibleLogs.Count > 200)
+            {
+                VisibleLogs.RemoveAt(VisibleLogs.Count - 1);
+            }
+        }
+    }
+
+    public void ReloadLogs()
+    {
+        _allCachedLogs.Clear();
+        _allCachedLogs.AddRange(_coordinator.GetRecentLogs(200));
+        ApplyLogFilter();
+    }
+
+    public void RefreshAdapterInventory()
+    {
+        var items = _coordinator.GetAllNetworkAdapters();
+        AllNetworkAdapters.Clear();
+        foreach (var item in items)
+        {
+            // 若用户已在当前界面调整过覆写但尚未点击保存，优先显示工作区中的覆写状态
+            var pendingOverride = _workingConfig.VpnDetection.AdapterOverrides
+                .FirstOrDefault(o => string.Equals(o.MatchKey, item.Id, StringComparison.OrdinalIgnoreCase)
+                                  || string.Equals(o.MatchKey, item.Name, StringComparison.OrdinalIgnoreCase));
+            AllNetworkAdapters.Add(new NetworkAdapterInventoryRow(item, pendingOverride?.Action ?? item.CurrentOverride));
+        }
+    }
+
+    /// <summary>
+    /// 供“一键提取当前连接的网络信息”对话框回填选中项到当前规则。
+    /// </summary>
+    public void ApplyCapturedNetworkToSelectedRule(
+        IEnumerable<string> ssids,
+        IEnumerable<string> cidrs,
+        IEnumerable<string> gateways,
+        IEnumerable<string> dnsSuffixes)
+    {
+        if (SelectedSpecialRule is null)
+        {
+            AddSpecialRule();
+        }
+
+        var rule = SelectedSpecialRule!;
+        rule.SsidsText = MergeTokens(rule.SsidsText, ssids);
+        rule.CidrSubnetsText = MergeTokens(rule.CidrSubnetsText, cidrs);
+        rule.DefaultGatewaysText = MergeTokens(rule.DefaultGatewaysText, gateways);
+        rule.DnsSuffixesText = MergeTokens(rule.DnsSuffixesText, dnsSuffixes);
+        StatusMessage = $"已将当前实测网络参数填入规则“{rule.Name}”，点击“保存并应用”立即生效。";
+    }
+
+    /// <summary>
+    /// 供“从当前运行进程列表勾选添加”对话框批量添加进程规则。
+    /// </summary>
+    public void AddSelectedProcesses(IEnumerable<RunningProcessCandidate> selected)
+    {
+        int added = 0;
+        foreach (var item in selected)
+        {
+            var pattern = item.ProcessName.Trim();
+            if (string.IsNullOrWhiteSpace(pattern))
+            {
+                continue;
+            }
+
+            bool exists = ProcessRules.Any(r =>
+                string.Equals(r.Pattern.Trim(), pattern, StringComparison.OrdinalIgnoreCase));
+            if (exists)
+            {
+                continue;
+            }
+
+            ProcessRules.Add(new VpnProcessRuleEditor
+            {
+                Pattern = pattern,
+                DisplayName = string.IsNullOrWhiteSpace(item.SampleWindowTitle)
+                    ? pattern
+                    : $"{pattern} ({item.SampleWindowTitle})",
+                Enabled = true,
+                ForceTriggerByProcess = false,
+                IsBuiltIn = false
+            });
+            added++;
+        }
+
+        StatusMessage = added > 0
+            ? $"已添加 {added} 个进程规则，点击“保存并应用”生效。"
+            : "所选进程均已在监控名单中。";
+    }
+
+    public CurrentNetworkProfileSnapshot CaptureCurrentPhysicalNetworks() =>
+        _coordinator.CaptureCurrentPhysicalNetworks();
+
+    public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates() =>
+        _coordinator.GetRunningProcessCandidates();
+
+    public IReadOnlyList<RunningProcessCandidate> GetAutoHideProcessCandidates(bool forExclusions)
+    {
+        var existing = (forExclusions
+                ? SplitFullscreenExclusions()
+                : AutoHideRules.Where(r => r.MatchMode == NewAutoHideMatchMode).Select(r => r.Pattern))
+            .Select(AppConfig.NormalizeAutoHideProcessName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return GetRunningProcessCandidates().Select(candidate => new RunningProcessCandidate
+        {
+            ProcessName = candidate.ProcessName,
+            InstanceCount = candidate.InstanceCount,
+            SampleWindowTitle = candidate.SampleWindowTitle,
+            ExecutablePath = candidate.ExecutablePath,
+            AlreadyMonitored = existing.Contains(AppConfig.NormalizeAutoHideProcessName(candidate.ProcessName))
+        }).ToArray();
+    }
+
+    public void AddSelectedAutoHideProcesses(IEnumerable<RunningProcessCandidate> candidates)
+    {
+        int added = candidates.Count(candidate => AddAutoHideRule(candidate.ProcessName, string.Empty, NewAutoHideMatchMode));
+        StatusMessage = added > 0 ? $"已添加 {added} 个隐藏软件，保存后生效。" : "所选软件已在名单中。";
+    }
+
+    public void AddSelectedFullscreenExclusions(IEnumerable<RunningProcessCandidate> candidates)
+    {
+        var names = SplitFullscreenExclusions().Concat(candidates.Select(candidate => candidate.ProcessName))
+            .Select(AppConfig.NormalizeAutoHideProcessName).Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        ExcludedFullscreenProcessesText = string.Join(", ", names);
+    }
+
+    private IEnumerable<string> SplitFullscreenExclusions() =>
+        ExcludedFullscreenProcessesText.Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private void AddManualAutoHideRule()
+    {
+        if (AppConfig.NormalizeAutoHideProcessName(NewAutoHidePattern).Length == 0)
+        {
+            StatusMessage = "请先填写程序名，例如 GenshinImpact 或 obs*。";
+            return;
+        }
+        if (!AddAutoHideRule(NewAutoHidePattern, NewAutoHideDisplayName, NewAutoHideMatchMode))
+        {
+            StatusMessage = "这个程序名和隐藏时机已在名单中。";
+            return;
+        }
+        NewAutoHidePattern = NewAutoHideDisplayName = string.Empty;
+        StatusMessage = "已添加隐藏软件，保存后生效。";
+    }
+
+    private bool AddAutoHideRule(string pattern, string displayName, AutoHideAppMatchMode mode)
+    {
+        var name = AppConfig.NormalizeAutoHideProcessName(pattern);
+        if (name.Length == 0 || AutoHideRules.Any(rule => rule.MatchMode == mode
+            && string.Equals(AppConfig.NormalizeAutoHideProcessName(rule.Pattern), name, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        AutoHideRules.Add(new AutoHideAppRuleEditor { Pattern = pattern.Trim(), DisplayName = displayName.Trim(), MatchMode = mode });
+        return true;
+    }
+
+    private void AddSpecialRule()
+    {
+        var editor = new SpecialNetworkRuleEditor
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Name = $"专门网络规则 {SpecialNetworkRules.Count + 1}",
+            Enabled = true,
+            ProbeTimeoutMs = 1200
+        };
+        SpecialNetworkRules.Add(editor);
+        SelectedSpecialRule = editor;
+    }
+
+    private void DeleteSelectedSpecialRule()
+    {
+        if (SelectedSpecialRule is null)
+        {
+            return;
+        }
+
+        int idx = SpecialNetworkRules.IndexOf(SelectedSpecialRule);
+        SpecialNetworkRules.Remove(SelectedSpecialRule);
+        SelectedSpecialRule = SpecialNetworkRules.Count > 0
+            ? SpecialNetworkRules[Math.Min(idx, SpecialNetworkRules.Count - 1)]
+            : null;
+    }
+
+    private void AddManualProcessRule()
+    {
+        var pattern = NewProcessPattern.Trim();
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            StatusMessage = "请输入进程名或通配符（例如 clash* 或 mihomo.exe）。";
+            return;
+        }
+
+        if (ProcessRules.Any(r => string.Equals(r.Pattern.Trim(), pattern, StringComparison.OrdinalIgnoreCase)))
+        {
+            StatusMessage = $"监控名单中已存在规则“{pattern}”。";
+            return;
+        }
+
+        ProcessRules.Add(new VpnProcessRuleEditor
+        {
+            Pattern = pattern,
+            DisplayName = string.IsNullOrWhiteSpace(NewProcessDisplayName) ? pattern : NewProcessDisplayName.Trim(),
+            Enabled = true,
+            ForceTriggerByProcess = NewProcessForceTrigger,
+            IsBuiltIn = false
+        });
+
+        NewProcessPattern = string.Empty;
+        NewProcessDisplayName = string.Empty;
+        NewProcessForceTrigger = false;
+        StatusMessage = $"已添加进程规则“{pattern}”，请点击保存生效。";
+    }
+
+    private void RestoreDefaultProcessRules()
+    {
+        var defaults = AppConfig.CreateDefaultProcessRules();
+        int added = 0;
+        foreach (var item in defaults)
+        {
+            if (!ProcessRules.Any(p => string.Equals(p.Pattern, item.Pattern, StringComparison.OrdinalIgnoreCase)))
+            {
+                ProcessRules.Add(VpnProcessRuleEditor.FromModel(item));
+                added++;
+            }
+        }
+        StatusMessage = added > 0 ? $"已补全 {added} 条内置 VPN 进程预设，请点击保存生效。" : "内置预设已完整存在。";
+    }
+
+    private void SetAdapterOverride(object? parameter)
+    {
+        if (parameter is not Tuple<NetworkAdapterInventoryRow, AdapterOverrideAction> tuple)
+        {
+            return;
+        }
+
+        var (row, action) = tuple;
+        if (row.CurrentOverride != action) MarkEdited();
+        row.CurrentOverride = action;
+
+        _workingConfig.VpnDetection.AdapterOverrides.RemoveAll(o =>
+            string.Equals(o.MatchKey, row.Id, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(o.MatchKey, row.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (action != AdapterOverrideAction.Auto)
+        {
+            _workingConfig.VpnDetection.AdapterOverrides.Add(new AdapterOverrideRule
+            {
+                MatchKey = !string.IsNullOrWhiteSpace(row.Id) ? row.Id : row.Name,
+                DisplayName = $"{row.Name} ({row.Description})",
+                Action = action
+            });
+        }
+
+        StatusMessage = $"已将网卡“{row.Name}”标记为“{row.OverrideDisplayText}”，点击保存生效。";
+    }
+
+    public Task SaveCurrentConfigAsync() => SaveConfigAsync();
+
+    private async Task SaveConfigAsync()
+    {
+        long revision = _draftRevision;
+        var result = await WriteAsync(() =>
+        {
+            revision = _draftRevision;
+            var latest = _coordinator.CurrentConfig;
+            var draft = _workingConfig.Clone();
+            draft.ThemeMode = latest.ThemeMode;
+            draft.AutoStartEnabled = latest.AutoStartEnabled;
+            draft.HasCompletedOnboarding = latest.HasCompletedOnboarding;
+            draft.FloatingWindow.CustomLeft = latest.FloatingWindow.CustomLeft;
+            draft.FloatingWindow.CustomTop = latest.FloatingWindow.CustomTop;
+            draft.FloatingWindow.IsVisible = latest.FloatingWindow.IsVisible;
+            draft.FloatingWindow.IsLockedClickThrough = latest.FloatingWindow.IsLockedClickThrough;
+            draft.FloatingWindow.MiniMascotMode = latest.FloatingWindow.MiniMascotMode;
+            draft.FloatingWindow.MascotBubbleEnabled = latest.FloatingWindow.MascotBubbleEnabled;
+            draft.SpecialNetwork.Rules = SpecialNetworkRules.Select(r => r.ToModel()).ToList();
+            draft.VpnDetection.ProcessRules = ProcessRules.Select(p => p.ToModel()).ToList();
+            draft.AutoHide.CustomBlockRules = AutoHideRules.Select(rule => rule.ToModel()).ToList();
+            draft.AutoHide.ExcludedFullscreenProcesses = SplitFullscreenExclusions().ToList();
+            draft.AutoHideOnFullscreen = draft.AutoHide.HideOnFullscreenOrGame;
+            draft.Normalize();
+            return _coordinator.UpdateConfigAsync(draft);
+        });
+        if (result.Success)
+        {
+            _savedRevision = revision;
+            _savedConflictMode = _coordinator.CurrentConfig.ConflictMode;
+            OnPropertyChanged(nameof(HasPendingChanges));
+        }
+        StatusMessage = result.Success ? result.Message : $"保存失败：{result.Message}";
+        RefreshAdapterInventory();
+    }
+
+    public Task<OperationResult> SetAutoStartAsync(bool enabled) =>
+        WriteAsync(() => _coordinator.SetAutoStartAsync(enabled));
+
+    private async Task ToggleAutoStartAsync()
+    {
+        bool target = !AutoStartEnabled;
+        var result = await SetAutoStartAsync(target);
+        var snapshot = _coordinator.CurrentSnapshot;
+        AutoStartEnabled = snapshot.AutoStartScheduledTaskEnabled;
+        AutoStartStatusText = snapshot.AutoStartStatusText;
+        StatusMessage = result.Success ? result.Message : $"设置开机自启失败：{result.Message}";
+    }
+
+    private async Task ForceScanAsync()
+    {
+        StatusMessage = "正在重新扫描网络与 VPN 状态...";
+        var snap = await _coordinator.ForceScanNowAsync();
+        ApplySnapshot(snap);
+        RefreshAdapterInventory();
+        StatusMessage = $"扫描完成（{snap.Timestamp.LocalDateTime:HH:mm:ss}）";
+    }
+
+    private async Task EmergencyClearProxyAsync()
+    {
+        var result = await _coordinator.EmergencyClearSystemProxyAsync();
+        StatusMessage = result.Success ? $"代理急救成功：{result.Message}" : $"代理急救失败：{result.Message}";
+    }
+
+    private async Task ManualCloseVpnAsync()
+    {
+        var result = await _coordinator.ExecuteManualCloseVpnAsync();
+        StatusMessage = result.Success ? $"手动关闭 VPN 完成：{result.Message}" : $"手动关闭提示：{result.Message}";
+    }
+
+    private void OpenDataDirectory() => OpenDirectory(_coordinator.DataDirectory, "配置目录");
+
+    private void OpenLogsDirectory() => OpenDirectory(_coordinator.LogsDirectory, "日志目录");
+
+    private void OpenDirectory(string dir, string label)
+    {
+        try
+        {
+            if (!Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"无法打开{label}：{ex.Message}";
+        }
+    }
+
+    private void ApplyLogFilter()
+    {
+        VisibleLogs.Clear();
+        for (int i = _allCachedLogs.Count - 1; i >= 0; i--)
+        {
+            if (MatchesLogFilter(_allCachedLogs[i]))
+            {
+                VisibleLogs.Add(_allCachedLogs[i]);
+            }
+        }
+    }
+
+    private bool MatchesLogFilter(GuardLogEntry entry)
+    {
+        if (string.Equals(LogFilterSeverity, "全部", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return string.Equals(entry.Severity.ToString(), LogFilterSeverity, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ReplaceCollection<T>(ObservableCollection<T> target, IEnumerable<T> source)
+    {
+        target.Clear();
+        foreach (var item in source)
+        {
+            target.Add(item);
+        }
+    }
+
+    private static string MergeTokens(string existingText, IEnumerable<string> incoming)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        foreach (var token in SplitTokens(existingText).Concat(incoming))
+        {
+            var cleaned = token.Trim();
+            if (!string.IsNullOrWhiteSpace(cleaned) && set.Add(cleaned))
+            {
+                list.Add(cleaned);
+            }
+        }
+        return string.Join(", ", list);
+    }
+
+    internal static List<string> SplitTokens(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return new List<string>();
+        }
+
+        return raw
+            .Split(new[] { ',', '，', ';', '；', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+}
+
+public sealed class SpecialNetworkRuleEditor : ObservableObject
+{
+    private string _name = "校园网规则";
+    private bool _enabled = true;
+    private string _ssidsText = string.Empty;
+    private string _cidrSubnetsText = string.Empty;
+    private string _defaultGatewaysText = string.Empty;
+    private string _dnsSuffixesText = string.Empty;
+    private string _intranetProbeTarget = string.Empty;
+    private int _probeTimeoutMs = 1200;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public string Name
+    {
+        get => _name;
+        set => SetProperty(ref _name, value);
+    }
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set => SetProperty(ref _enabled, value);
+    }
+
+    public string SsidsText
+    {
+        get => _ssidsText;
+        set => SetProperty(ref _ssidsText, value);
+    }
+
+    public string CidrSubnetsText
+    {
+        get => _cidrSubnetsText;
+        set => SetProperty(ref _cidrSubnetsText, value);
+    }
+
+    public string DefaultGatewaysText
+    {
+        get => _defaultGatewaysText;
+        set => SetProperty(ref _defaultGatewaysText, value);
+    }
+
+    public string DnsSuffixesText
+    {
+        get => _dnsSuffixesText;
+        set => SetProperty(ref _dnsSuffixesText, value);
+    }
+
+    public string IntranetProbeTarget
+    {
+        get => _intranetProbeTarget;
+        set => SetProperty(ref _intranetProbeTarget, value);
+    }
+
+    public int ProbeTimeoutMs
+    {
+        get => _probeTimeoutMs;
+        set => SetProperty(ref _probeTimeoutMs, Math.Clamp(value, 300, 1500));
+    }
+
+    public static SpecialNetworkRuleEditor FromModel(SpecialNetworkRule m) => new()
+    {
+        Id = m.Id,
+        Name = m.Name,
+        Enabled = m.Enabled,
+        SsidsText = string.Join(", ", m.Ssids),
+        CidrSubnetsText = string.Join(", ", m.CidrSubnets),
+        DefaultGatewaysText = string.Join(", ", m.DefaultGateways),
+        DnsSuffixesText = string.Join(", ", m.DnsSuffixes),
+        IntranetProbeTarget = m.IntranetProbeTarget ?? string.Empty,
+        ProbeTimeoutMs = Math.Clamp(m.ProbeTimeoutMs, 300, 1500)
+    };
+
+    public SpecialNetworkRule ToModel() => new()
+    {
+        Id = Id,
+        Name = string.IsNullOrWhiteSpace(Name) ? "未命名规则" : Name.Trim(),
+        Enabled = Enabled,
+        Ssids = MainWindowViewModel.SplitTokens(SsidsText),
+        CidrSubnets = MainWindowViewModel.SplitTokens(CidrSubnetsText),
+        DefaultGateways = MainWindowViewModel.SplitTokens(DefaultGatewaysText),
+        DnsSuffixes = MainWindowViewModel.SplitTokens(DnsSuffixesText),
+        IntranetProbeTarget = string.IsNullOrWhiteSpace(IntranetProbeTarget) ? null : IntranetProbeTarget.Trim(),
+        ProbeTimeoutMs = Math.Clamp(ProbeTimeoutMs, 300, 1500)
+    };
+}
+
+public sealed record AutoHideOption<T>(T Value, string Label);
+
+public sealed class AutoHideAppRuleEditor : ObservableObject
+{
+    private string _pattern = string.Empty;
+    private string _displayName = string.Empty;
+    private bool _enabled = true;
+    private AutoHideAppMatchMode _matchMode;
+
+    public string Pattern { get => _pattern; set => SetProperty(ref _pattern, value); }
+    public string DisplayName { get => _displayName; set => SetProperty(ref _displayName, value); }
+    public bool Enabled { get => _enabled; set => SetProperty(ref _enabled, value); }
+    public AutoHideAppMatchMode MatchMode { get => _matchMode; set => SetProperty(ref _matchMode, value); }
+
+    public static AutoHideAppRuleEditor FromModel(AutoHideAppRule rule) => new()
+    {
+        Pattern = rule.Pattern, DisplayName = rule.DisplayName, Enabled = rule.Enabled, MatchMode = rule.MatchMode
+    };
+
+    public AutoHideAppRule ToModel() => new()
+    {
+        Pattern = Pattern, DisplayName = DisplayName, Enabled = Enabled, MatchMode = MatchMode
+    };
+}
+
+public sealed class VpnProcessRuleEditor : ObservableObject
+{
+    private string _pattern = string.Empty;
+    private string _displayName = string.Empty;
+    private bool _enabled = true;
+    private bool _forceTriggerByProcess;
+
+    public string Pattern
+    {
+        get => _pattern;
+        set => SetProperty(ref _pattern, value);
+    }
+
+    public string DisplayName
+    {
+        get => _displayName;
+        set => SetProperty(ref _displayName, value);
+    }
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set => SetProperty(ref _enabled, value);
+    }
+
+    public bool ForceTriggerByProcess
+    {
+        get => _forceTriggerByProcess;
+        set => SetProperty(ref _forceTriggerByProcess, value);
+    }
+
+    public bool IsBuiltIn { get; set; }
+
+    public string SourceTag => IsBuiltIn ? "内置" : "自定义";
+
+    public static VpnProcessRuleEditor FromModel(VpnProcessRule m) => new()
+    {
+        Pattern = m.Pattern,
+        DisplayName = string.IsNullOrWhiteSpace(m.DisplayName) ? m.Pattern : m.DisplayName,
+        Enabled = m.Enabled,
+        ForceTriggerByProcess = m.ForceTriggerByProcess,
+        IsBuiltIn = m.IsBuiltIn
+    };
+
+    public VpnProcessRule ToModel() => new()
+    {
+        Pattern = Pattern.Trim(),
+        DisplayName = string.IsNullOrWhiteSpace(DisplayName) ? Pattern.Trim() : DisplayName.Trim(),
+        Enabled = Enabled,
+        ForceTriggerByProcess = ForceTriggerByProcess,
+        IsBuiltIn = IsBuiltIn
+    };
+}
+
+public sealed class NetworkAdapterInventoryRow : ObservableObject
+{
+    private AdapterOverrideAction _currentOverride;
+
+    public NetworkAdapterInventoryRow(NetworkAdapterInventoryItem source, AdapterOverrideAction overrideAction)
+    {
+        Id = source.Id;
+        Name = source.Name;
+        Description = source.Description;
+        InterfaceType = source.InterfaceType;
+        OperationalStatus = source.OperationalStatus;
+        IPv4Summary = source.IPv4Addresses.Count > 0 ? string.Join(", ", source.IPv4Addresses) : "-";
+        EffectiveClassification = source.EffectiveClassification;
+        _currentOverride = overrideAction;
+    }
+
+    public string Id { get; }
+    public string Name { get; }
+    public string Description { get; }
+    public string InterfaceType { get; }
+    public string OperationalStatus { get; }
+    public string IPv4Summary { get; }
+    public string EffectiveClassification { get; }
+
+    public AdapterOverrideAction CurrentOverride
+    {
+        get => _currentOverride;
+        set
+        {
+            if (SetProperty(ref _currentOverride, value))
+            {
+                OnPropertyChanged(nameof(OverrideDisplayText));
+            }
+        }
+    }
+
+    public string OverrideDisplayText => CurrentOverride switch
+    {
+        AdapterOverrideAction.TreatAsVpn => "强制视为 VPN 网卡",
+        AdapterOverrideAction.Ignore => "强制忽略此网卡",
+        _ => "自动判定"
+    };
+}

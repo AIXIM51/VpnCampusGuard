@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+dist/
+publish/
+
+# Runtime local data & logs
+config.json
+config.json.bak*
+logs/
+
+# Local temp files & private notes
+.*-temp/
+docs/
+
+# IDE & OS
+.vs/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

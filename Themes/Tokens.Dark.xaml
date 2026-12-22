@@ -1,0 +1,39 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="CanvasBg" Color="#0C0D10"/>
+    <SolidColorBrush x:Key="SurfaceBg" Color="#13151A"/>
+    <SolidColorBrush x:Key="ElevatedBg" Color="#1B1E25"/>
+    <SolidColorBrush x:Key="OverlayBg" Color="#1F222A"/>
+    <SolidColorBrush x:Key="InputBg" Color="#101217"/>
+    <SolidColorBrush x:Key="FloatingBg" Color="#F9121419"/>
+    <SolidColorBrush x:Key="TextPrimary" Color="#F1F2F6"/>
+    <SolidColorBrush x:Key="TextSecondary" Color="#BCC0CE"/>
+    <SolidColorBrush x:Key="TextMuted" Color="#949BAC"/>
+    <SolidColorBrush x:Key="BorderSubtle" Color="#252831"/>
+    <SolidColorBrush x:Key="BorderDefault" Color="#323641"/>
+    <SolidColorBrush x:Key="BorderStrong" Color="#565E72"/>
+    <SolidColorBrush x:Key="BubbleBorderInfo" Color="#345A6A"/>
+    <SolidColorBrush x:Key="BubbleBorderDanger" Color="#70404A"/>
+    <SolidColorBrush x:Key="TopHighlight" Color="#13FFFFFF"/>
+    <SolidColorBrush x:Key="HoverBg" Color="#19B3BDFB"/>
+    <SolidColorBrush x:Key="PressedBg" Color="#2AB3BDFB"/>
+    <SolidColorBrush x:Key="SelectedBg" Color="#262C45"/>
+    <SolidColorBrush x:Key="FocusRing" Color="#99A3FF"/>
+    <SolidColorBrush x:Key="Accent" Color="#9FA8FF"/>
+    <SolidColorBrush x:Key="AccentFill" Color="#5E6AD2"/>
+    <SolidColorBrush x:Key="AccentHover" Color="#6975DB"/>
+    <SolidColorBrush x:Key="AccentSubtle" Color="#232841"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="StatusSafe" Color="#54DBAD"/>
+    <SolidColorBrush x:Key="StatusSafeSubtle" Color="#14322C"/>
+    <SolidColorBrush x:Key="StatusInfo" Color="#65CDEA"/>
+    <SolidColorBrush x:Key="StatusWarning" Color="#F3BE68"/>
+    <SolidColorBrush x:Key="StatusWarningSubtle" Color="#352B1D"/>
+    <SolidColorBrush x:Key="StatusDanger" Color="#FF838D"/>
+    <SolidColorBrush x:Key="StatusDangerSubtle" Color="#3B2029"/>
+    <SolidColorBrush x:Key="StatusPaused" Color="#B0B7CB"/>
+    <SolidColorBrush x:Key="TrayMark" Color="#10131B"/>
+    <SolidColorBrush x:Key="TrayRim" Color="#F0F2FF"/>
+    <SolidColorBrush x:Key="NoFill" Color="#00000000"/>
+    <Color x:Key="ShadowColor">#000105</Color>
+</ResourceDictionary>

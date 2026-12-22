@@ -1,0 +1,157 @@
+# VPN 与专门网络互斥卫士（VpnCampusGuard）
+
+![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
+![Version](https://img.shields.io/badge/Version-v1.0.0-2563EB)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
+![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
+![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
+![Assets](https://img.shields.io/badge/Stickers-CC%20BY--NC%204.0-F59E0B)
+
+> [!IMPORTANT]
+> **全 AI 生成声明（100% AI-Generated）**
+> 本项目全部源代码、UI 界面、图标资源、单元测试、构建脚本与文档均由 **AI（全流程 AI 代理协作）** 生成与维护。项目涉及管理员权限、系统代理及网卡/WLAN 过滤操作，虽然已内置四重防锁网保险与单元测试，但在生产或校园网环境使用前，请仍自行审阅代码并在受控环境下验证。
+
+本仓库存放 **VPN 与专门网络互斥卫士（`VpnCampusGuard`）** 的完整源码、构建脚本与单元测试。
+
+## 项目概览与核心功能
+
+面向 Windows 10 / 11 的原生桌面（.NET 8 WPF + WinForms Tray + Win32 P/Invoke）专门网络与 VPN / 代理互斥守护软件：
+
+- **外观与设置**：标题栏、左侧「偏好与外观」和托盘「主题外观」均可即时切换主题。偏好自动写入 `%USERPROFILE%\VpnCampusGuard\config.json` 的 `ThemeMode`（`Dark` / `Light`）；旧配置默认深色。所有运行时配置、普通日志与崩溃日志均收敛于当前用户主目录 `%USERPROFILE%\VpnCampusGuard\`，不污染可执行文件目录，并支持首次启动自动平滑迁移程序同级旧版 `config.json`。规则和巡检参数等草稿通过底栏「保存并应用」提交。
+- **独立 5 步大白话交互新手指引**：面向首次使用且尚未配置校园网规则的前台启动用户自动居中弹出（已有规则老用户及 `--minimized` 静默自启不打扰），覆盖双防线原理、校园网自动识别/手动跳转、有线网口多选与 VPN 进程补充、3 重防锁死救急说明及开机自启/双主题/大肥鱼小宠物即时开关；支持随时从主面板标题栏「新手引导」或系统托盘「再看一遍新手引导」单实例重开，支持 `Esc` 关闭并持久化 `HasCompletedOnboarding`。
+- **右下角常驻迷你状态悬浮窗**：跟随主题的半透明圆角卡片，注入 `WS_EX_TOOLWINDOW` 隐藏于 `Alt+Tab`，支持高 DPI 自适应贴靠与越界自动归位、左键拖拽记忆坐标、鼠标点击穿透锁定（`WS_EX_TRANSPARENT`）、冲突红框闪烁告警及快捷处置按钮。
+- **游戏 / 全屏与自定义软件自动屏蔽（免打扰）**：与桌宠模式统一管控，兼容并平滑迁移旧 `AutoHideOnFullscreen` 配置。融合前台全屏矩形检测与 `SHQueryUserNotificationState`（覆盖 D3D/Vulkan 独占全屏游戏、无边框全屏、视频全屏与演示模式），结合 UI 线程 `SetWinEventHook` 前台切窗轻量监听快速响应；支持多屏范围（任意屏幕 / 仅悬浮窗所在屏幕）、自定义隐藏软件名单（逐条可选「运行即隐藏」或「仅前台隐藏」，支持 `*`/`?` 通配符与从运行中软件勾选添加）及全屏排除白名单；隐藏期间同步隐藏悬浮窗/桌宠/气泡/详情卡片并彻底停止动画与轮换定时器（零渲染开销）；默认在需人工处理的严重冲突或拔线锁口时突破屏蔽提醒，也可开启「免打扰期间彻底静默」完全不弹窗不响铃，并在托盘提示与主面板总览实时展示免打扰隐藏原因。
+- **迷你桌宠模式（大肥鱼）**：默认关闭，可在主面板、悬浮窗右键菜单或托盘右键菜单即时切换。开启后显示无边框透明 104×104 DIP 大肥鱼，从 6 张纯透明 GIF 动作池中无相邻重复轮换（`guard_escalated`、`guard_conflict`、`guard_handling`、`guard_standby`、`guard_campus`、`guard_idle`），并自动跳过黑屏/空帧/全屏闪帧选取清晰代表帧。平静态切态播 2 轮后静帧，随后每隔 30～55 秒随机唤醒自动轮换至另一动作播 1～2 轮；单击戳一戳触发弹性微跳、随机切换下一动作并弹出萌系大肥鱼台词；告警态持续循环提醒；隐藏或全屏避让时彻底停表零后台消耗。人物气泡支持深/浅双主题 4 档语义色圆点与柔和描边、最多 2 行自适应折行、贴顶时尖角自动上下翻转且左右贴边自动钳制；关闭日常气泡开关仅屏蔽平静态自动冒泡，紧急冲突/熔断/拔线锁口/自动处置提醒仍保底提示。双击打开主面板，支持手动或告警自动展开旁边的 326 DIP 详情卡片。
+- **系统托盘模块**：GDI+ 代码自绘多色盾牌状态图标，提供主面板入口、深浅主题切换、浮窗显隐/穿透切换、冲突处置策略切换、暂停 10/30/60 分钟与恢复、代理急救清理、免 UAC 计划任务自启及退出。
+- **事前零暴露网络锁定（主防线，默认启用）**：VPN 开启期间提前通过 `netsh wlan` 过滤精确校园网 SSID（自动跳过 `*`/`?` 通配符并提示）、事前禁用非活跃受管控物理有线网卡，并在有线联网跑 VPN 时启用「拔线即锁口」防热插拔误接校园网（弹窗提供「关闭 VPN 并解锁网口」/「保持 VPN 并解锁网口」一键处置）；内置四重防永久锁网保险：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`、VPN 关闭/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
+- **事后兜底与多维度识别（防自激隔离）**：仅基于真实活动物理网卡匹配 Wi-Fi SSID / 配置文件、IPv4 CIDR 网段、默认网关、DNS 后缀与直连内网探测（绕过系统代理且兼容门户 3xx 响应），严格隔离 TUN / VMware / Hyper-V / WSL / Docker 等虚拟网卡。
+- **VPN / 代理三维检测与安全处置**：综合监测系统代理（WinINet + PAC）、活动 VPN 虚拟网卡与进程名单；支持“实际接管流量才算开启”与“进程启动即算开启”双口径；自动关闭时先置 `ProxyEnable=0` 并通过 `wininet.dll` `InternetSetOption(39/37)` 刷新浏览器代理，再精准结束命中进程树；内置 15 秒 3 次复活熔断与不可消除虚拟网卡升级强告警机制。
+
+## 版本号命名与发布规则
+
+### 1. 语义化版本规范（SemVer 2.0）
+
+统一采用 `vMAJOR.MINOR.PATCH` 格式（预发布可选追加 `-alpha.N` / `-beta.N` / `-rc.N`，如 `v1.1.0-beta.1`）：
+
+- **MAJOR（主版本）**：架构级重构、不兼容的 `config.json` 契约变更或重大里程碑升级（递增时 `MINOR`、`PATCH` 归零）。
+- **MINOR（次版本）**：向下兼容的新功能新增（如在线更新、桌宠新形态等；递增时 `PATCH` 归零）。
+- **PATCH（修订号）**：向下兼容的缺陷修复、体验微调、性能优化与文案/样式修补。
+
+### 2. 单一版本事实来源（Single Source of Truth）
+
+- 唯一版本号源头为 [VpnCampusGuard.csproj](VpnCampusGuard.csproj) 中的 `<VersionPrefix>` 与 `<VersionSuffix>`（`<AssemblyVersion>`、`<FileVersion>`、`<Version>`、`<InformationalVersion>` 均由其自动推导）。
+- **严禁在多处代码硬编码版本号**：界面展示、托盘与崩溃日志统一通过 `Contracts/AppVersionInfo.cs`（或程序集元数据）动态读取。
+- 每次正式提版须同步对齐 4 处：
+  1. `VpnCampusGuard.csproj`（`<VersionPrefix>` / `<VersionSuffix>`）
+  2. `dist\VpnCampusGuard.exe` 文件属性与界面标题栏动态显示
+  3. 本 `README.md` 下方「版本记录（Changelog）」
+  4. Git Tag 与 GitHub Release Tag（固定 `vX.Y.Z` 格式）
+
+### 3. 产物命名与在线更新兼容性
+
+- 本地构建与运行时可执行文件名**固定为 `VpnCampusGuard.exe`**，以保障 Windows 计划任务开机自启动（`VpnCampusGuard_AutoStart`）及后续 GitHub Releases 原地覆盖在线更新路径稳定不变。
+- 对外发布 GitHub Release 时，建议同步上传 `VpnCampusGuard.exe` 与 `SHA256SUMS.txt`（`build.ps1` 构建结束时会自动输出当前版本号与 SHA-256 校验值）；如需本地归档多版本，可按 `VpnCampusGuard-v{MAJOR}.{MINOR}.{PATCH}-win-x64.exe` 命名留存副本。
+
+### 4. 版本记录（Changelog）
+
+> 倒序记录（最新版本在最上方），分类标注「新增 / 优化 / 修复」。
+
+| 版本号 | 发布日期 | 变更摘要 |
+| --- | --- | --- |
+| `v1.0.0` | 2026-12-22 | **首个正式基线版本**：包含专门网络/VPN 互斥检测与事前零暴露网络锁定（Wi-Fi + 有线 + 四重防锁死保险）、Linear 深浅双主题 GUI、5 步大白话新手引导、无边框透明「大肥鱼」桌宠（6 图轮换 + 人物气泡）、游戏/全屏与自定义软件自动屏蔽免打扰、免 UAC 计划任务自启动、合规进程保活与用户目录数据存储；确立 SemVer 2.0 统一版本管理与标题栏动态版本号展示 |
+
+## 构建与运行
+
+```powershell
+# 在本目录下执行 Release 编译与单文件自包含 EXE 打包
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+打包产物输出至 `dist\VpnCampusGuard.exe`（`win-x64` 单文件自包含免安装，首次运行因 `app.manifest` 要求管理员权限将触发 UAC；在主面板或托盘开启“开机免弹窗自动启动”后将通过计划任务 `VpnCampusGuard_AutoStart` 以 `HighestAvailable` + `--minimized` 静默随系统登录启动）。
+
+## 目录结构
+
+```text
+VpnCampusGuard/
+├── .gitignore
+├── LICENSE                                    # MIT 源码开源协议及第三方素材非商用说明
+├── README.md                                  # 项目说明、全 AI 生成声明与版本规范
+├── VpnCampusGuard.csproj                      # .NET 8 Windows WPF + WinForms 工程配置
+├── app.manifest                               # requireAdministrator 权限与系统兼容声明
+├── build.ps1                                  # 一键编译与单文件自包含 EXE 发布脚本
+├── App.xaml / App.xaml.cs                     # 单实例入口、三层异常兜底、看门狗启动分流与优雅退出
+├── Assets/
+│   ├── Stickers/                              # 6 张纯透明内嵌大肥鱼 GIF 与 NOTICE.txt
+│   └── VpnCampusGuard.ico                     # 7 尺寸（16–256px）Linear 暗黑科技风应用图标
+├── Contracts/                                 # 前后端共享契约与配置/状态模型
+│   ├── AppConfig.cs
+│   ├── AppVersionInfo.cs                      # 单一版本源动态读取与语义化格式化
+│   ├── GuardEnums.cs
+│   ├── GuardStateSnapshot.cs
+│   ├── IGuardCoordinator.cs
+│   ├── NetworkInspectionModels.cs
+│   └── OnboardingPolicy.cs                    # 新手引导首启弹出纯函数判定
+├── Native/                                    # Win32 P/Invoke 封装（WLAN/WinINet/RegNotify/全屏/网卡/进程树）
+│   ├── FullscreenNative.cs
+│   ├── IpHelperNative.cs
+│   ├── ProcessPowerNative.cs
+│   ├── ProcessTreeNative.cs
+│   ├── RegistryNotifyNative.cs
+│   ├── UserProfileNative.cs
+│   ├── WinInetNative.cs
+│   └── WlanNative.cs
+├── Services/                                  # 检测、处置、持久化、日志、计划任务与合规保活服务
+│   ├── AdapterClassifier.cs
+│   ├── AppPaths.cs
+│   ├── AutoHideEvaluator.cs                   # 游戏/全屏与自定义软件自动屏蔽评估引擎及可见性策略
+│   ├── AutoStartTaskService.cs
+│   ├── ConfigStore.cs
+│   ├── CrashLogger.cs
+│   ├── GuardLogger.cs
+│   ├── HiddenProcess.cs
+│   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤与有线网口启停执行器（含 GUID 注册表校验）
+│   ├── NetworkLockLedgerStore.cs              # 写前原子锁定账本与 UTF-8 无 BOM 离线急救脚本生成
+│   ├── PreemptiveNetworkLockService.cs        # 事前零暴露网络锁定状态机（Wi-Fi/有线场景A/拔线场景B/四重保险）
+│   ├── ProcessTerminator.cs
+│   ├── ProcessWatchdogService.cs
+│   ├── RegistryProxyMonitor.cs
+│   ├── SpecialNetworkDetector.cs
+│   ├── SystemProxyService.cs
+│   ├── TextPattern.cs
+│   └── VpnDetector.cs
+├── Core/                                      # 守护状态机与并发防抖协调器
+│   └── GuardCoordinator.cs
+├── Themes/                                    # WPF 双主题与共用控件
+│   ├── Tokens.Dark.xaml / Tokens.Light.xaml
+│   ├── Controls.xaml
+│   └── ThemeManager.cs
+├── Tray/                                      # 系统托盘与 GDI+ 多态图标管理
+│   ├── TrayIconManager.cs
+│   └── TrayMenuRenderer.cs
+├── ViewModels/                                # MVVM 视图模型
+│   ├── FloatingStatusViewModel.cs
+│   ├── MainWindowViewModel.cs
+│   ├── MascotPresentationPolicy.cs            # 桌宠 10 状态萌系大肥鱼台词、4 档语义色与气泡保底策略
+│   ├── MascotStickerPool.cs                   # 6 张纯透明大肥鱼贴图无相邻重复轮换池
+│   ├── ObservableObject.cs
+│   └── OnboardingViewModel.cs                 # 独立 5 步大白话新手指引视图模型
+├── Views/                                     # 悬浮窗、6 页主配置面板、独立新手引导与交互选择器弹窗
+│   ├── Controls/LightweightGifImage.cs        # 零第三方依赖的 WPF GIF 播放控件
+│   ├── Controls/FloatingStatusCard.xaml / .cs # 标准卡片与桌宠详情共用视图
+│   ├── FloatingStatusWindow.xaml / .cs
+│   ├── MascotCompanionWindow.cs                # 桌宠气泡及详情浮层
+│   ├── MainWindow.xaml / .cs
+│   ├── NetworkCaptureDialog.xaml / .cs
+│   ├── OnboardingWindow.xaml / .cs            # 独立居中式 5 步大白话新手指引弹窗
+│   └── ProcessPickerDialog.xaml / .cs
+├── Tests/                                     # 零 NuGet 依赖核心逻辑与防锁死状态机单元测试
+│   ├── VpnCampusGuard.Tests.csproj
+│   └── Program.cs
+└── dist/
+    └── VpnCampusGuard.exe                     # 单文件自包含 Release 可执行程序
+```
+
+## 开源协议与素材署名
+
+- **程序源代码**：采用 [MIT License](LICENSE) 开源（**全 AI 生成**）。
+- **大肥鱼动态表情素材（`Assets/Stickers/`）**：原作者为 **可以叫我云大人 / 雾雪**，遵循 **CC BY-NC 4.0** 协议（**仅限非商用，须保留署名**），不包含在上述 MIT 源码授权范围内。完整署名与来源链接见 [Assets/Stickers/NOTICE.txt](Assets/Stickers/NOTICE.txt)。

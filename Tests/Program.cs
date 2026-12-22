@@ -1,0 +1,505 @@
+using System.Net.NetworkInformation;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using VpnCampusGuard.Contracts;
+using VpnCampusGuard.Core;
+using VpnCampusGuard.Services;
+using VpnCampusGuard.ViewModels;
+using VpnCampusGuard.Views.Controls;
+
+namespace VpnCampusGuard.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+
+    public static async Task<int> Main()
+    {
+        var tests = new (string Name, Func<Task> Run)[]
+        {
+            ("旧配置默认开启事前锁定", TestLegacyConfig),
+            ("新手引导首启判定与旧配置兼容", TestOnboardingPolicy),
+            ("账本脚本原子内容与特殊字符转义", TestLedgerScript),
+            ("写前记账失败回滚与解锁失败保留账本", TestWriteAheadFailureHandling),
+            ("启动崩溃自愈（VPN关闭自动解锁 / VPN开启接管并清陈旧项）", TestCrashRecoverySelfHeal),
+            ("正常退出 StopAsync 自动还原全部锁定", TestGracefulStopUnlock),
+            ("Wi-Fi 去重、通配符跳过与禁用规则忽略", TestWifiFiltering),
+            ("场景 A 有线口事前禁用与 VPN 退出恢复", TestIdleWired),
+            ("场景 B 拔线即锁口与保持 VPN 放行及重连重布防", TestLinkDownKeepVpn),
+            ("场景 B 拔线即锁口与关闭 VPN 并解锁网口", TestLinkDownCloseVpn),
+            ("手动解除在 VPN 会话内抑制回锁与重开恢复", TestManualSuppression),
+            ("LockOnVpnStandby 开关与 GuardCoordinator 链路监听存活回归", TestStandbyAndCoordinatorMonitorLifetime),
+            ("六图贴图池无相邻重复", TestMascotStickerPool),
+            ("大肥鱼全状态台词与语义色", TestMascotPresentation),
+            ("GIF 代表帧跳过异常画面", TestRepresentativeFrame),
+            ("气泡开关与紧急保底策略", TestMascotBubbleFallback),
+            ("免打扰旧配置迁移与新版双向同步", TestAutoHideConfigMigration),
+            ("自定义隐藏规则与两种触发时机", TestAutoHideCustomRules),
+            ("全屏排除白名单与多屏范围", TestAutoHideFullscreenScope),
+            ("紧急告警穿透与免打扰彻底静默", TestAutoHideUrgentVisibility),
+            ("版本单一源头与语义化格式校验", TestAppVersionInfo),
+        };
+        foreach (var test in tests)
+        {
+            try { await test.Run(); _passed++; Console.WriteLine($"PASS {test.Name}"); }
+            catch (Exception ex) { Console.Error.WriteLine($"FAIL {test.Name}: {ex}"); return 1; }
+        }
+        Console.WriteLine($"全部测试通过：{_passed}/{tests.Length}");
+        return 0;
+    }
+
+    private static Task TestLegacyConfig()
+    {
+        var config = JsonSerializer.Deserialize<AppConfig>("""{"SchemaVersion":1,"SpecialNetwork":{"Rules":[]}}""",
+            AppConfig.JsonOptions)!;
+        config.Normalize();
+        Assert(config.PreemptiveLock is { Enabled: true, LockWifiEnabled: true, LockWiredEnabled: true, LockOnVpnStandby: false });
+        return Task.CompletedTask;
+    }
+
+    private static Task TestAutoHideConfigMigration()
+    {
+        var old = JsonSerializer.Deserialize<AppConfig>("""{"AutoHideOnFullscreen":false}""", AppConfig.JsonOptions)!;
+        old.Normalize();
+        Assert(old.SchemaVersion == 1 && !old.AutoHideOnFullscreen && !old.Clone().AutoHide.HideOnFullscreenOrGame);
+        Assert(old.AutoHide is { HideOnFullscreenOrGame: false, EnableCustomBlockList: true,
+            FullscreenScope: FullscreenHideScope.AnyScreen, SilenceUrgentAlertsDuringAutoHide: false });
+        Assert(old.AutoHide.CustomBlockRules.Count == 0 && old.AutoHide.ExcludedFullscreenProcesses.Count == 0);
+
+        var modern = JsonSerializer.Deserialize<AppConfig>("""
+            {"AutoHide":{"HideOnFullscreenOrGame":true,"ExcludedFullscreenProcesses":[" obs.exe ","OBS"," "],
+                         "CustomBlockRules":[{"Pattern":" "},{"Pattern":" Game* ","DisplayName":" 游戏 "} ]},
+             "AutoHideOnFullscreen":false}
+            """, AppConfig.JsonOptions)!;
+        modern.Normalize();
+        Assert(modern.AutoHide.HideOnFullscreenOrGame && modern.AutoHideOnFullscreen);
+        Assert(modern.AutoHide.ExcludedFullscreenProcesses.SequenceEqual(["obs"]));
+        Assert(modern.AutoHide.CustomBlockRules.Single() is
+            { Pattern: "Game*", DisplayName: "游戏", Enabled: true, MatchMode: AutoHideAppMatchMode.WhenRunning });
+
+        var reverse = JsonSerializer.Deserialize<AppConfig>(
+            """{"AutoHideOnFullscreen":true,"AutoHide":{"HideOnFullscreenOrGame":false}}""", AppConfig.JsonOptions)!;
+        reverse.Normalize();
+        Assert(!reverse.AutoHide.HideOnFullscreenOrGame && !reverse.AutoHideOnFullscreen);
+        return Task.CompletedTask;
+    }
+
+    private static Task TestAutoHideCustomRules()
+    {
+        var settings = new AutoHideSettings
+        {
+            HideOnFullscreenOrGame = false,
+            CustomBlockRules =
+            [
+                new() { Pattern = "*", Enabled = false },
+                new() { Pattern = " ObS?*.EXE ", DisplayName = "录屏软件" },
+                new() { Pattern = "GENSHIN*.exe", MatchMode = AutoHideAppMatchMode.WhenForeground }
+            ]
+        };
+        var environment = new AutoHideEnvironment(IsForegroundEligible: true, ForegroundProcessName: "explorer",
+            RunningProcessNames: [" OBS64.exe ", "GenshinImpact"]);
+        var running = AutoHideEvaluator.Evaluate(settings, environment);
+        Assert(running is { IsHidden: true, IsFullscreenOrGame: false, MatchedApp: "录屏软件",
+            ReasonText: "命中免打扰软件：录屏软件" });
+
+        environment = environment with { RunningProcessNames = ["GenshinImpact", "obs"] };
+        Assert(!AutoHideEvaluator.Evaluate(settings, environment).IsHidden);
+        var foreground = environment with { ForegroundProcessName = " GenshinImpact.EXE " };
+        Assert(AutoHideEvaluator.Evaluate(settings, foreground) is { IsHidden: true, MatchedApp: "GenshinImpact" });
+        Assert(!AutoHideEvaluator.Evaluate(settings, foreground with { IsForegroundEligible = false }).IsHidden);
+        Assert(!AutoHideEvaluator.Evaluate(settings, environment).IsHidden);
+        settings.EnableCustomBlockList = false;
+        Assert(!AutoHideEvaluator.Evaluate(settings, foreground).IsHidden);
+        return Task.CompletedTask;
+    }
+
+    private static Task TestAutoHideFullscreenScope()
+    {
+        var settings = new AutoHideSettings { ExcludedFullscreenProcesses = [" OBS?.EXE "] };
+        var environment = new AutoHideEnvironment(IsForegroundEligible: true, IsForegroundFullscreen: true,
+            ForegroundProcessName: "obs1.exe", ForegroundTitle: "全屏预览", ForegroundMonitor: new IntPtr(1),
+            FloatingWindowMonitor: new IntPtr(2));
+        Assert(!AutoHideEvaluator.Evaluate(settings, environment).IsHidden);
+        settings.CustomBlockRules.Add(new AutoHideAppRule { Pattern = "obs*", MatchMode = AutoHideAppMatchMode.WhenForeground });
+        Assert(AutoHideEvaluator.Evaluate(settings, environment) is { IsHidden: true, IsFullscreenOrGame: false });
+        settings.EnableCustomBlockList = false;
+        settings.ExcludedFullscreenProcesses.Clear();
+        Assert(AutoHideEvaluator.Evaluate(settings, environment) is { IsHidden: true, IsFullscreenOrGame: true, MatchedApp: "全屏预览" });
+
+        settings.FullscreenScope = FullscreenHideScope.SameScreenAsFloatingWindow;
+        Assert(!AutoHideEvaluator.Evaluate(settings, environment).IsHidden);
+        var sameScreen = environment with { FloatingWindowMonitor = environment.ForegroundMonitor };
+        Assert(AutoHideEvaluator.Evaluate(settings, sameScreen).IsFullscreenOrGame);
+        Assert(AutoHideEvaluator.Evaluate(settings, sameScreen with
+        {
+            IsForegroundFullscreen = false, NotificationState = FullscreenNotificationState.Busy
+        }).IsFullscreenOrGame);
+        var unknownScreen = new AutoHideEnvironment(FloatingWindowMonitor: new IntPtr(1));
+        Assert(!AutoHideEvaluator.Evaluate(settings, unknownScreen with { NotificationState = FullscreenNotificationState.Busy }).IsHidden);
+        Assert(AutoHideEvaluator.Evaluate(settings, unknownScreen with { NotificationState = FullscreenNotificationState.RunningD3DFullscreen })
+            is { IsHidden: true, ReasonText: "检测到全屏应用或游戏" });
+        Assert(AutoHideEvaluator.Evaluate(settings, unknownScreen with { NotificationState = FullscreenNotificationState.PresentationMode }).IsHidden);
+        return Task.CompletedTask;
+    }
+
+    private static Task TestAutoHideUrgentVisibility()
+    {
+        foreach (bool userVisible in new[] { false, true })
+        {
+            Assert(AutoHideEvaluator.ShouldShowFloatingWindow(userVisible, true, true, false));
+            Assert(!AutoHideEvaluator.ShouldShowFloatingWindow(userVisible, true, true, true));
+            Assert(AutoHideEvaluator.ShouldShowFloatingWindow(userVisible, false, true, true));
+            Assert(!AutoHideEvaluator.ShouldShowFloatingWindow(userVisible, true, false, false));
+            Assert(AutoHideEvaluator.ShouldShowFloatingWindow(userVisible, false, false, false) == userVisible);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task TestMascotStickerPool()
+    {
+        Assert(MascotStickerPool.Stickers.Count == 6);
+        Assert(MascotStickerPool.Stickers.All(x => !x.ToString().Contains("guard_blocked", StringComparison.Ordinal)
+            && !x.ToString().Contains("guard_paused", StringComparison.Ordinal)));
+        var pool = new MascotStickerPool(new Random(17));
+        var drawn = new List<Uri>();
+        for (int i = 0; i < 50; i++) drawn.Add(pool.Next());
+        Assert(drawn.Zip(drawn.Skip(1), (a, b) => a != b).All(x => x));
+        Assert(MascotStickerPool.Stickers.All(drawn.Contains));
+        return Task.CompletedTask;
+    }
+
+    private static Task TestMascotPresentation()
+    {
+        var expected = new (MascotVisualState State, MascotBubbleTone Tone, string? Auto, string Hover, string[] Pokes)[]
+        {
+            (MascotVisualState.CampusProtected, MascotBubbleTone.Safe, "连上校园网啦，本鱼帮你安心看着，咕噜~", "校园网受保护 · 没开 VPN", ["校园网稳稳的，本鱼在站岗呢~", "咕噜~ 放心用校园网，有鱼守着！"]),
+            (MascotVisualState.PreemptiveLocked, MascotBubbleTone.Locked, "校园网门锁死啦，安心用 VPN 吧，咕噜~", "校园网已提前上锁 · VPN 安全运行中", ["校园网门本鱼锁得死死的，VPN 随便用~", "放心游吧，不会偷偷连回校园网的，咕噜！"]),
+            (MascotVisualState.WiredLinkDownPending, MascotBubbleTone.Alert, "网线断啦！本鱼先把网口锁上防插错，快点我确认！", "网口已临时锁定 · 点本鱼选择放行", ["网线刚拔掉，怕插错校园网先锁上啦，快点本鱼选一下！"]),
+            (MascotVisualState.AutoHandling, MascotBubbleTone.Alert, "抓到冲突啦！本鱼正在火速拔线处理…", "发现冲突 · 本鱼正在处理中", ["别急别急，本鱼正在帮你把冲突按下去…"]),
+            (MascotVisualState.AutoResolved, MascotBubbleTone.Safe, "搞定！本鱼刚把冲突的 VPN 关掉啦，咕噜~", "刚自动处理完一次冲突", ["刚才差点撞车，已经被本鱼安全拦下啦！"]),
+            (MascotVisualState.ConflictAlert, MascotBubbleTone.Alert, "校园网和 VPN 撞车啦！快点本鱼处理！", "发现网络冲突 · 快点本鱼处理", ["两边同时开着呢，快点本鱼关掉 VPN 或先暂停！"]),
+            (MascotVisualState.EscalatedAlert, MascotBubbleTone.Alert, "本鱼按不住这个 VPN 啦，快手动点一下！", "自动处理受阻 · 请手动处理", ["它一直在复活，鱼鳍按不住啦，快手动关一下！"]),
+            (MascotVisualState.Paused, MascotBubbleTone.Paused, "本鱼先摸会儿鱼，有事随时叫我，咕噜~", "本鱼摸鱼暂停中", ["本鱼摸鱼休息中，需要时再叫我~"]),
+            (MascotVisualState.Idle, MascotBubbleTone.Safe, null, "本鱼安静值班中 · 当前无冲突", ["咕噜~ 一切正常，本鱼在角落安静呆着呢", "风平浪静，有情况本鱼再喊你~"]),
+            (MascotVisualState.VpnNoConflict, MascotBubbleTone.Safe, null, "VPN 运行中 · 本鱼盯着呢，没冲突", ["VPN 开着呢，本鱼帮你盯紧啦，目前没冲突"])
+        };
+        foreach (var item in expected)
+        {
+            var actual = MascotPresentationPolicy.Get(item.State);
+            Assert(actual.Tone == item.Tone && actual.Automatic == item.Auto && actual.Hover == item.Hover && actual.Poke.SequenceEqual(item.Pokes));
+        }
+        var timed = MascotPresentationPolicy.Get(MascotVisualState.Paused, "03:09");
+        Assert(timed.Hover == "摸鱼暂停中 · 还剩 03:09" && timed.Poke.Contains("摸鱼休息中，还剩 03:09 继续站岗~"));
+        Assert(MascotPresentationPolicy.FrequentPokes.SequenceEqual(["别戳鱼肚皮啦，本鱼一直在认真看网呢！", "再戳本鱼就要翻身躺平吐泡泡啦，咕噜~"]));
+        Assert(MascotPresentationPolicy.Resolve(true, true, true, true, true, true, true, true, true) == MascotVisualState.Paused);
+        Assert(MascotPresentationPolicy.Resolve(false, true, true, true, true, true, true, true, true) == MascotVisualState.EscalatedAlert);
+        return Task.CompletedTask;
+    }
+
+    private static Task TestRepresentativeFrame()
+    {
+        LightweightGifImage.FrameMetrics M(double opaque, double nonDark) => new(opaque, nonDark);
+        var metrics = new[] { M(1, 0), M(.9, .006), M(0, 0), M(.2, .02), M(1, 1), M(.4, .36) };
+        Assert(LightweightGifImage.SelectRepresentativeFrame(metrics) == 5);
+        Assert(LightweightGifImage.SelectRepresentativeFrame([M(1, 0), M(.5, .02)]) == 0);
+        return Task.CompletedTask;
+    }
+
+    private static Task TestMascotBubbleFallback()
+    {
+        Assert(!MascotPresentationPolicy.ShouldAutoBubble(MascotVisualState.CampusProtected, false));
+        Assert(!MascotPresentationPolicy.ShouldAutoBubble(MascotVisualState.VpnNoConflict, false));
+        foreach (var urgent in new[] { MascotVisualState.ConflictAlert, MascotVisualState.EscalatedAlert, MascotVisualState.WiredLinkDownPending, MascotVisualState.AutoHandling })
+            Assert(MascotPresentationPolicy.ShouldAutoBubble(urgent, false));
+        Assert(!MascotPresentationPolicy.ShouldBubbleOnTransition(MascotVisualState.CampusProtected, MascotVisualState.CampusProtected, 4, 4, true));
+        Assert(MascotPresentationPolicy.ShouldBubbleOnTransition(MascotVisualState.CampusProtected, MascotVisualState.CampusProtected, 4, 5, true));
+        return Task.CompletedTask;
+    }
+
+    private static Task TestOnboardingPolicy()
+    {
+        var legacy = JsonSerializer.Deserialize<AppConfig>("""{"SchemaVersion":1,"SpecialNetwork":{"Rules":[]}}""", AppConfig.JsonOptions)!;
+        Assert(!legacy.HasCompletedOnboarding);
+        var fresh = AppConfig.CreateDefault();
+        Assert(OnboardingPolicy.ShouldAutoShowOnboarding(fresh, false));
+        foreach (var set in new Action<SpecialNetworkRule>[]
+        {
+            r => r.Ssids.Add("Campus"), r => r.CidrSubnets.Add("10.0.0.0/8"),
+            r => r.DefaultGateways.Add("10.0.0.1"), r => r.DnsSuffixes.Add("school.edu"),
+            r => r.IntranetProbeTarget = "https://school.edu"
+        })
+        {
+            var configured = AppConfig.CreateDefault(); set(configured.SpecialNetwork.Rules[0]);
+            Assert(!OnboardingPolicy.ShouldAutoShowOnboarding(configured, false));
+        }
+        var complete = AppConfig.CreateDefault(); complete.HasCompletedOnboarding = true;
+        Assert(!OnboardingPolicy.ShouldAutoShowOnboarding(complete, false));
+        Assert(!OnboardingPolicy.ShouldAutoShowOnboarding(AppConfig.CreateDefault(), true));
+        var disabled = AppConfig.CreateDefault(); disabled.SpecialNetwork.Rules[0].Enabled = false;
+        Assert(!OnboardingPolicy.HasValidSpecialNetworkRule(disabled));
+        var blank = AppConfig.CreateDefault(); blank.SpecialNetwork.Rules[0].Ssids = [" "]; blank.SpecialNetwork.Rules[0].CidrSubnets = ["\t"];
+        Assert(!OnboardingPolicy.HasValidSpecialNetworkRule(blank));
+        return Task.CompletedTask;
+    }
+
+    private static Task TestLedgerScript()
+    {
+        var root = Temp();
+        var paths = new AppPaths(root, root);
+        var store = new NetworkLockLedgerStore(paths);
+        var adapter = new LockedWiredAdapterInfo(Guid.NewGuid().ToString("D"), "以太网 2", "Intel 100%", WiredLockReason.PreemptiveWiredIdle, DateTimeOffset.Now);
+        var ledger = new NetworkLockLedger([new WifiLockEntry("Campus WiFi 100%")], [new WiredLockEntry(adapter)]);
+        store.SaveLedger(ledger);
+        store.SaveScript(ledger);
+        var bytes = File.ReadAllBytes(paths.EmergencyNetworkUnlockScriptPath);
+        Assert(bytes.Length > 3 && !(bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF));
+        var script = Encoding.UTF8.GetString(bytes);
+        Assert(script.StartsWith("@echo off\r\nchcp 65001 >nul\r\n", StringComparison.Ordinal));
+        Assert(script.Contains("以太网 2", StringComparison.Ordinal) && script.Contains("Campus WiFi 100%%", StringComparison.Ordinal));
+        store.SaveLedger(NetworkLockLedger.Empty); store.SaveScript(NetworkLockLedger.Empty);
+        Assert(!File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath).Contains("Campus WiFi", StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestWriteAheadFailureHandling()
+    {
+        var (service, paths, config, fake) = Create();
+        var store = new NetworkLockLedgerStore(paths);
+        config.SpecialNetwork.Rules = [new() { Enabled = true, Ssids = ["Campus-Fail", "Campus-Ok"] }];
+
+        // 加锁失败时：执行前先落盘，失败后应回滚账本
+        bool sawLedgerDuringLock = false;
+        fake.WifiHook = (ssid, blocked) =>
+        {
+            if (blocked && ssid == "Campus-Fail")
+            {
+                sawLedgerDuringLock = store.Load().Wifi.Any(e => e.Ssid == "Campus-Fail");
+                return new LockCommandResult(LockCommandOutcome.Failed, "mock fail");
+            }
+            if (!blocked && ssid == "Campus-Ok")
+                return new LockCommandResult(LockCommandOutcome.Failed, "mock unlock fail");
+            return LockCommandResult.Ok;
+        };
+
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(sawLedgerDuringLock);
+        var afterLock = store.Load();
+        Assert(!afterLock.Wifi.Any(e => e.Ssid == "Campus-Fail"));
+        Assert(afterLock.Wifi.Any(e => e.Ssid == "Campus-Ok" && e.Applied));
+
+        // 解锁失败时：账本必须保留该项，确保下次或离线脚本仍可恢复
+        await service.ReconcileAsync(config, VpnDetectionState.Off, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        var afterFailedUnlock = store.Load();
+        Assert(afterFailedUnlock.Wifi.Any(e => e.Ssid == "Campus-Ok"));
+        Assert(File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath).Contains("Campus-Ok", StringComparison.Ordinal));
+    }
+
+    private static async Task TestCrashRecoverySelfHeal()
+    {
+        // 1) 上次异常崩溃遗留账本，重启后 VPN 未开启 -> 自动恢复全部遗留锁并清空账本与脚本
+        var root1 = Temp();
+        var paths1 = new AppPaths(root1, root1);
+        var store1 = new NetworkLockLedgerStore(paths1);
+        var id1 = Guid.NewGuid();
+        store1.SaveLedger(new NetworkLockLedger(
+            [new WifiLockEntry("Campus-Crash", Applied: true)],
+            [new WiredLockEntry(new LockedWiredAdapterInfo(id1.ToString("D"), "以太网", "Real", WiredLockReason.PreemptiveWiredIdle, DateTimeOffset.Now), Applied: true)]));
+        var fake1 = new FakeExecutor();
+        var svc1 = new PreemptiveNetworkLockService(store1, fake1, new GuardLogger(paths1));
+        await svc1.ReconcileAsync(AppConfig.CreateDefault(), VpnDetectionState.Off, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake1.Wifi.Any(x => x.Ssid == "Campus-Crash" && !x.Blocked));
+        Assert(fake1.Wired.Any(x => x.Id == id1 && x.Enabled));
+        Assert(!store1.Load().HasEntries);
+        Assert(!File.ReadAllText(paths1.EmergencyNetworkUnlockScriptPath).Contains("Campus-Crash", StringComparison.Ordinal));
+
+        // 2) 重启时 VPN 仍处于开启态 -> 接管仍在规则中的锁，自动解除已不在规则中的陈旧锁
+        var root2 = Temp();
+        var paths2 = new AppPaths(root2, root2);
+        var store2 = new NetworkLockLedgerStore(paths2);
+        store2.SaveLedger(new NetworkLockLedger(
+            [new WifiLockEntry("Campus-Keep", Applied: true), new WifiLockEntry("Campus-Stale", Applied: true)],
+            []));
+        var fake2 = new FakeExecutor();
+        var svc2 = new PreemptiveNetworkLockService(store2, fake2, new GuardLogger(paths2));
+        var cfg2 = AppConfig.CreateDefault();
+        cfg2.SpecialNetwork.Rules = [new() { Enabled = true, Ssids = ["Campus-Keep"] }];
+        await svc2.ReconcileAsync(cfg2, VpnDetectionState.Active, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake2.Wifi.Any(x => x.Ssid == "Campus-Stale" && !x.Blocked));
+        Assert(!fake2.Wifi.Any(x => x.Ssid == "Campus-Keep" && !x.Blocked));
+        var remaining = store2.Load();
+        Assert(remaining.Wifi.Length == 1 && remaining.Wifi[0].Ssid == "Campus-Keep");
+    }
+
+    private static async Task TestGracefulStopUnlock()
+    {
+        var (service, paths, config, fake) = Create();
+        var id = Guid.NewGuid();
+        config.SpecialNetwork.Rules = [new() { Enabled = true, Ssids = ["Campus-Exit"] }];
+        config.PreemptiveLock.ManagedWiredAdapters.Add(new() { Id = id.ToString(), Name = "以太网", Description = "Real" });
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [Wired(id, false, false)], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(new NetworkLockLedgerStore(paths).Load().HasEntries);
+
+        var stopResult = await service.StopAsync(CancellationToken.None);
+        Assert(stopResult.Success);
+        Assert(fake.Wifi.Any(x => x.Ssid == "Campus-Exit" && !x.Blocked));
+        Assert(fake.Wired.Any(x => x.Id == id && x.Enabled));
+        Assert(!new NetworkLockLedgerStore(paths).Load().HasEntries);
+    }
+
+    private static async Task TestWifiFiltering()
+    {
+        var (service, _, config, fake) = Create();
+        config.SpecialNetwork.Rules =
+        [
+            new() { Enabled = true, Ssids = [" Campus ", "Campus", "Campus-*", "Campus?"] },
+            new() { Enabled = false, Ssids = ["Disabled"] }
+        ];
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wifi.Count(x => x.Blocked && x.Ssid == "Campus") == 1);
+        Assert(!fake.Wifi.Any(x => x.Ssid == "Disabled"));
+        var status = service.GetStatus(config, VpnDetectionState.Active, false);
+        Assert(status.SkippedWildcardSsids.Count == 2);
+    }
+
+    private static async Task TestIdleWired()
+    {
+        var (service, _, config, fake) = Create();
+        var id = Guid.NewGuid(); config.PreemptiveLock.ManagedWiredAdapters.Add(new() { Id = id.ToString(), Name = "以太网", Description = "Real" });
+        var down = Wired(id, false, false);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Any(x => x.Id == id && !x.Enabled));
+        await service.ReconcileAsync(config, VpnDetectionState.Off, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Any(x => x.Id == id && x.Enabled));
+    }
+
+    private static async Task TestLinkDownKeepVpn()
+    {
+        var (service, _, config, fake) = Create();
+        var id = Guid.NewGuid(); config.PreemptiveLock.ManagedWiredAdapters.Add(new() { Id = id.ToString(), Name = "Ethernet", Description = "Real" });
+        var up = Wired(id, true, true);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [up], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Count == 0);
+        var down = Wired(id, false, false);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid> { id }, () => { }, CancellationToken.None);
+        Assert(service.GetStatus(config, VpnDetectionState.Active, false).WiredLinkDownPending);
+        var result = await service.ResolveWiredLinkDownAsync(id.ToString(), null, CancellationToken.None);
+        Assert(result.Success);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Count(x => x.Id == id && !x.Enabled) == 1);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [up], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid> { id }, () => { }, CancellationToken.None);
+        Assert(fake.Wired.Count(x => x.Id == id && !x.Enabled) >= 2);
+    }
+
+    private static async Task TestLinkDownCloseVpn()
+    {
+        var (service, _, config, fake) = Create();
+        var id = Guid.NewGuid(); config.PreemptiveLock.ManagedWiredAdapters.Add(new() { Id = id.ToString(), Name = "Ethernet", Description = "Real" });
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [Wired(id, true, true)], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [Wired(id, false, false)], new HashSet<Guid> { id }, () => { }, CancellationToken.None);
+        bool vpnClosedCalled = false;
+        var res = await service.ResolveWiredLinkDownAsync(id.ToString(), _ =>
+        {
+            vpnClosedCalled = true;
+            return Task.FromResult(OperationResult.Ok("closed"));
+        }, CancellationToken.None);
+        Assert(res.Success && vpnClosedCalled);
+        Assert(fake.Wired.Any(x => x.Id == id && x.Enabled));
+        Assert(!service.GetStatus(config, VpnDetectionState.Off, false).WiredLinkDownPending);
+    }
+
+    private static async Task TestManualSuppression()
+    {
+        var (service, _, config, fake) = Create();
+        var id = Guid.NewGuid(); config.PreemptiveLock.ManagedWiredAdapters.Add(new() { Id = id.ToString(), Name = "Ethernet", Description = "Real" });
+        var down = Wired(id, false, false);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        var before = fake.Wired.Count;
+        await service.UnlockAllAsync(config.PreemptiveLock, VpnDetectionState.Active, CancellationToken.None);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Count == before + 1);
+        await service.ReconcileAsync(config, VpnDetectionState.Off, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [down], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wired.Count > before + 1);
+    }
+
+    private static async Task TestStandbyAndCoordinatorMonitorLifetime()
+    {
+        // 1) LockOnVpnStandby false vs true
+        var (service, _, config, fake) = Create();
+        config.SpecialNetwork.Rules = [new() { Enabled = true, Ssids = ["Campus-Standby"] }];
+        config.PreemptiveLock.LockOnVpnStandby = false;
+        await service.ReconcileAsync(config, VpnDetectionState.Standby, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wifi.Count == 0);
+        config.PreemptiveLock.LockOnVpnStandby = true;
+        await service.ReconcileAsync(config, VpnDetectionState.Standby, false, [], new HashSet<Guid>(), () => { }, CancellationToken.None);
+        Assert(fake.Wifi.Any(x => x.Ssid == "Campus-Standby" && x.Blocked));
+
+        // 2) GuardCoordinator: StartAsync -> ForceScanNowAsync 后 WiredLinkMonitor 不得被误释放，StopAsync 后必须释放
+        var root = Temp();
+        var paths = new AppPaths(root, root);
+        var store = new ConfigStore(paths);
+        var cfg = AppConfig.CreateDefault();
+        cfg.KeepAliveWatchdogEnabled = false;
+        cfg.SpecialNetwork.Enabled = false;
+        store.Save(cfg);
+        using var coordinator = new GuardCoordinator(store, new GuardLogger(paths), null, new FakeExecutor(),
+            (_, _, _) => new VpnDetector.Detection(new VpnStatus { State = VpnDetectionState.Off }, []));
+        await coordinator.StartAsync();
+        var sessionField = typeof(GuardCoordinator).GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var session = sessionField.GetValue(coordinator)!;
+        var monitorField = session.GetType().GetField("WiredLinkMonitor", BindingFlags.Instance | BindingFlags.Public)!;
+        var monitorBefore = monitorField.GetValue(session);
+        await coordinator.ForceScanNowAsync();
+        var monitorAfterScan = monitorField.GetValue(session);
+        Assert(ReferenceEquals(monitorBefore, monitorAfterScan));
+        if (monitorBefore is not null)
+        {
+            var handleField = monitorBefore.GetType().GetField("_handle", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert((IntPtr)handleField.GetValue(monitorBefore)! != IntPtr.Zero);
+        }
+        await coordinator.StopAsync();
+        Assert(monitorField.GetValue(session) is null);
+    }
+
+    private static Task TestAppVersionInfo()
+    {
+        Assert(AppVersionInfo.CurrentVersion == "1.0.0");
+        Assert(AppVersionInfo.DisplayVersion == "v1.0.0");
+        Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
+        Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
+        Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");
+        return Task.CompletedTask;
+    }
+
+    private static (PreemptiveNetworkLockService Service, AppPaths Paths, AppConfig Config, FakeExecutor Fake) Create()
+    {
+        var root = Temp(); var paths = new AppPaths(root, root); var fake = new FakeExecutor();
+        var logger = new GuardLogger(paths);
+        var service = new PreemptiveNetworkLockService(new NetworkLockLedgerStore(paths), fake, logger);
+        return (service, paths, AppConfig.CreateDefault(), fake);
+    }
+
+    private static AdapterClassifier.WiredAdapter Wired(Guid id, bool up, bool active) =>
+        new(id, "Ethernet", "Real", up ? OperationalStatus.Up : OperationalStatus.Down, true, !up, active);
+    private static string Temp() { var path = Path.Combine(Path.GetTempPath(), "VpnCampusGuard.Tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(path); return path; }
+    private static void Assert(bool condition) { if (!condition) throw new InvalidOperationException("断言失败"); }
+
+    private sealed class FakeExecutor : INetworkLockExecutor
+    {
+        public readonly List<(string Ssid, bool Blocked)> Wifi = [];
+        public readonly List<(Guid Id, bool Enabled)> Wired = [];
+        public Func<string, bool, LockCommandResult>? WifiHook;
+        public Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token)
+        {
+            Wifi.Add((ssid, blocked));
+            return Task.FromResult(WifiHook?.Invoke(ssid, blocked) ?? LockCommandResult.Ok);
+        }
+        public Task<LockCommandResult> SetWiredEnabledAsync(LockedWiredAdapterInfo adapter, bool enabled, CancellationToken token)
+        {
+            Wired.Add((Guid.Parse(adapter.Id), enabled));
+            return Task.FromResult(LockCommandResult.Ok);
+        }
+    }
+}

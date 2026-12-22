@@ -1,0 +1,62 @@
+<Window x:Class="VpnCampusGuard.Views.OnboardingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="欢迎使用 · 1 分钟上手" Style="{StaticResource Shell}" Tag="Onboarding"
+        Width="660" Height="560" MinWidth="520" MinHeight="420" MaxWidth="900" MaxHeight="900"
+        ResizeMode="NoResize" ShowInTaskbar="True" WindowStartupLocation="CenterScreen"
+        KeyDown="OnWindowKeyDown">
+    <Grid Margin="24,12,24,18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="{Binding ProgressText}" Foreground="{DynamicResource TextSecondary}" FontSize="12"/>
+            <UniformGrid Columns="5" Margin="0,8,0,0">
+                <Border Height="4" Margin="2" CornerRadius="2" Background="{DynamicResource AccentFill}"/>
+                <Border Height="4" Margin="2" CornerRadius="2"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource BorderSubtle}"/><Style.Triggers><DataTrigger Binding="{Binding ReachedStep2}" Value="True"><Setter Property="Background" Value="{DynamicResource AccentFill}"/></DataTrigger></Style.Triggers></Style></Border.Style></Border>
+                <Border Height="4" Margin="2" CornerRadius="2"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource BorderSubtle}"/><Style.Triggers><DataTrigger Binding="{Binding ReachedStep3}" Value="True"><Setter Property="Background" Value="{DynamicResource AccentFill}"/></DataTrigger></Style.Triggers></Style></Border.Style></Border>
+                <Border Height="4" Margin="2" CornerRadius="2"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource BorderSubtle}"/><Style.Triggers><DataTrigger Binding="{Binding ReachedStep4}" Value="True"><Setter Property="Background" Value="{DynamicResource AccentFill}"/></DataTrigger></Style.Triggers></Style></Border.Style></Border>
+                <Border Height="4" Margin="2" CornerRadius="2"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource BorderSubtle}"/><Style.Triggers><DataTrigger Binding="{Binding ReachedStep5}" Value="True"><Setter Property="Background" Value="{DynamicResource AccentFill}"/></DataTrigger></Style.Triggers></Style></Border.Style></Border>
+            </UniformGrid>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <StackPanel Visibility="{Binding IsStep1, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="开着 VPN 时，帮您防住误连校园网" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <TextBlock Text="忘了关 VPN 就自动连回校园网？我们用两道防线帮您守住：" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,14"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="提前拦住（主力保护）" Style="{StaticResource Section}"/><TextBlock Text="只要您开着 VPN，软件就会提前把校园网 Wi-Fi 和指定网口“上锁”。就算手滑点到，或者电脑想自动重连，也连不上去，学校后台不会留下记录。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="万一连上，立刻救场（最后兜底）" Style="{StaticResource Section}"/><TextBlock Text="就算真的同时连上了，软件也会马上弹出醒目提醒，或自动帮您把 VPN 和电脑代理一起关掉，不留隐患。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <TextBlock Text="平时照常上网就行，下面花 30 秒做好设置，以后就全自动了。" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" Margin="0,14,0,0"/>
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsStep2, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="先告诉软件：哪个是您的校园网？" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <TextBlock Text="刚装好时软件还不认识您学校的网，完成这一步，保护才会生效。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="方法一（最简单）" Style="{StaticResource Section}"/><TextBlock Text="如果您现在正连着校园网，点一下按钮自动记住它。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"/><Button Content="自动识别当前网络" Style="{StaticResource Primary}" HorizontalAlignment="Left" Click="OnCaptureClick"/><TextBlock Text="方法二（手动填）" Style="{StaticResource Section}" Margin="0,14,0,6"/><TextBlock Text="现在没连校园网也没关系，可以先去填一下学校 Wi-Fi 的名字。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"/><Button Content="去手动填写" HorizontalAlignment="Left" Click="OnManualClick"/></StackPanel></Border>
+                    <Border Padding="12" CornerRadius="10" Margin="0,0,0,10"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource StatusWarningSubtle}"/><Style.Triggers><DataTrigger Binding="{Binding NetworkConfigured}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusSafeSubtle}"/></DataTrigger></Style.Triggers></Style></Border.Style><TextBlock Text="{Binding NetworkStatus}" TextWrapping="Wrap"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource StatusWarning}"/><Style.Triggers><DataTrigger Binding="{Binding NetworkConfigured}" Value="True"><Setter Property="Foreground" Value="{DynamicResource StatusSafe}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock></Border>
+                    <Border Padding="12" CornerRadius="10" Background="{DynamicResource StatusWarningSubtle}"><TextBlock Text="小提醒：想让软件“提前拦住校园网 Wi-Fi”，请填完整准确的 Wi-Fi 名字（例如 School-WiFi），不要带 * 星号这类模糊写法。" Foreground="{DynamicResource StatusWarning}" TextWrapping="Wrap"/></Border>
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsStep3, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="会插网线吗？顺手再核对一下 VPN" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="插网线防手滑" Style="{StaticResource Section}"/><TextBlock Text="如果您平时会插校园网网线，建议勾上插网线的那个网口。勾上后：开 VPN 时会自动锁住它，插错网线也连不上；如果您是用网线跑 VPN，拔掉网线那一刻也会先锁住，等您确认后再放行。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/><ItemsControl ItemsSource="{Binding WiredAdapters}" Margin="0,8,0,0"><ItemsControl.ItemTemplate><DataTemplate><CheckBox Content="{Binding Label}" IsChecked="{Binding IsManaged, Mode=TwoWay}" Margin="0,6,0,0"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl><TextBlock Text="未检测到有线网口，平时只用 Wi-Fi 可直接跳过" Foreground="{DynamicResource TextMuted}" Margin="0,8,0,0" Visibility="{Binding NoWiredAdapters, Converter={StaticResource BoolToVis}}"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="常见 VPN 已经内置好了" Style="{StaticResource Section}"/><TextBlock Text="软件默认只在 VPN 真正开始工作时才出手；如果您只是把客户端挂在后台没打开开关，软件不会乱管。如果您用的是比较小众的 VPN，可以点下面把它加进来：" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,10"/><Button Content="补充我的 VPN 软件" HorizontalAlignment="Left" Click="OnProcessClick"/></StackPanel></Border>
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsStep4, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="别担心“网络被锁连不上”，随时都能恢复" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <TextBlock Text="软件准备了 3 重保险，保证您任何时候都能正常上网：" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,10"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><TextBlock Text="关掉 VPN 就自动解锁" Style="{StaticResource Section}"/><TextBlock Text="只要您关掉 VPN（或退出本软件），被锁住的校园网 Wi-Fi 和网线口很快就会自动恢复。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><TextBlock Text="随时一键全解锁" Style="{StaticResource Section}"/><TextBlock Text="在主界面、悬浮窗和电脑右下角托盘里，随时都能点「一键解除网络锁定」，立刻全部放开。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="软件打不开也能救" Style="{StaticResource Section}"/><TextBlock Text="万一遇到电脑突然断电或软件异常，去下面文件夹里双击「应急解除网络锁定.bat」，1 秒就能全部恢复。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,10"/><Button Content="打开救急文件所在文件夹" HorizontalAlignment="Left" Click="OnDataDirectoryClick"/></StackPanel></Border>
+                </StackPanel>
+                <StackPanel Visibility="{Binding IsStep5, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="最后一步，按您的习惯挑一下" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><DockPanel Margin="0,0,0,6"><Border DockPanel.Dock="Right" Background="{DynamicResource AccentSubtle}" CornerRadius="8" Padding="8,2" VerticalAlignment="Center"><TextBlock Text="推荐" Foreground="{DynamicResource Accent}" FontSize="11" FontWeight="SemiBold"/></Border><TextBlock Text="开机悄悄自动启动" Style="{StaticResource Section}" Margin="0"/></DockPanel><TextBlock Text="开机自动在后台站岗，不弹“允许更改”提示窗打扰您" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/><CheckBox Content="开启" IsChecked="{Binding AutoStartEnabled, Mode=OneWay}" Margin="0,10,0,0" Click="OnAutoStartClick"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><TextBlock Text="界面风格：深色 / 浅色" Style="{StaticResource Section}" Margin="0,0,0,6"/><TextBlock Text="护眼深色或清爽浅色，随时可以一键切换" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/><StackPanel Orientation="Horizontal" Margin="0,10,0,0"><RadioButton GroupName="OnboardingTheme" Content="深色" Width="88" Margin="0,0,8,0" IsChecked="{Binding IsDarkTheme, Mode=OneWay}" Click="OnDarkClick"/><RadioButton GroupName="OnboardingTheme" Content="浅色" Width="88" IsChecked="{Binding IsLightTheme, Mode=OneWay}" Click="OnLightClick"/></StackPanel></StackPanel></Border>
+                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="开启“大肥鱼”桌面小宠物" Style="{StaticResource Section}" Margin="0,0,0,6"/><TextBlock Text="把右下角小卡片变成可爱的大肥鱼：鼠标放上去看状态、点一下戳它互动、双击打开主面板；看全屏视频或打游戏时它会自动躲起来不挡画面。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/><CheckBox Content="开启" IsChecked="{Binding MiniMascotMode, Mode=OneWay}" Margin="0,10,0,0" Click="OnMascotClick"/></StackPanel></Border>
+                    <TextBlock Text="以后忘了怎么用，随时可以在主界面或右下角托盘图标里点「新手引导」再看一遍。" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" Margin="0,10,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Left" Content="先跳过" Command="{Binding SkipCommand}"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="上一步" Command="{Binding PreviousCommand}" IsEnabled="{Binding IsNotFirstStep}" Margin="0,0,8,0"/><Button Command="{Binding NextCommand}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource Primary}"><Setter Property="Content" Value="下一步"/><Style.Triggers><DataTrigger Binding="{Binding IsLastStep}" Value="True"><Setter Property="Content" Value="完成，开始保护"/></DataTrigger></Style.Triggers></Style></Button.Style></Button></StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

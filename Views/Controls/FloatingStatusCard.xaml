@@ -1,0 +1,248 @@
+<UserControl x:Class="VpnCampusGuard.Views.Controls.FloatingStatusCard"
+             x:Name="Card"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:VpnCampusGuard.Views.Controls"
+             Focusable="False">
+    <Border Width="326"
+            Background="{DynamicResource FloatingBg}"
+            BorderBrush="{DynamicResource BorderStrong}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="12,10">
+        <Border.Effect>
+            <DropShadowEffect Color="{DynamicResource ShadowColor}" BlurRadius="10" ShadowDepth="2" Opacity="0.28"/>
+        </Border.Effect>
+
+        <Grid>
+            <Border BorderBrush="{DynamicResource TopHighlight}" BorderThickness="0,1,0,0" Margin="-10,-10" CornerRadius="10" IsHitTestVisible="False"/>
+            <!-- 红色冲突闪烁覆盖边框 -->
+            <Border x:Name="FlashBorder"
+                    Margin="-12,-10"
+                    CornerRadius="12"
+                    BorderBrush="{DynamicResource StatusDanger}"
+                    BorderThickness="2"
+                    IsHitTestVisible="False"
+                    Opacity="0">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsAlertFlashing}" Value="True"/>
+                                    <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <MultiDataTrigger.EnterActions>
+                                    <BeginStoryboard Name="AlertFlashStoryboard">
+                                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                             From="0.2" To="1.0" Duration="0:0:0.45"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </MultiDataTrigger.EnterActions>
+                                <MultiDataTrigger.ExitActions>
+                                            <RemoveStoryboard BeginStoryboardName="AlertFlashStoryboard"/>
+                                </MultiDataTrigger.ExitActions>
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+            </Border>
+
+            <StackPanel>
+                <!-- 顶栏：总体状态指示灯 + 状态文字 + 锁定提示 -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Orientation="Horizontal">
+                        <controls:LightweightGifImage x:Name="CardSticker" Width="30" Height="30" Margin="0,0,6,0"
+                                                      Visibility="{Binding IsCompanion, ElementName=Card, Converter={StaticResource BoolToVis}}"
+                                                      IsAnimationEnabled="{Binding IsCompanion, ElementName=Card}" EnableIdleWake="False"
+                                                      RenderOptions.BitmapScalingMode="HighQuality"
+                                                      GifUri="{Binding CurrentStickerUri}" LoopForever="{Binding IsStickerLoopForever}"
+                                                      IsHitTestVisible="False">
+                            <controls:LightweightGifImage.Clip>
+                                <RectangleGeometry Rect="0,0,30,30" RadiusX="6" RadiusY="6"/>
+                            </controls:LightweightGifImage.Clip>
+                        </controls:LightweightGifImage>
+                        <Ellipse Width="8" Height="8" Margin="0,0,8,0">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{DynamicResource StatusSafe}"/>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsVisible" Value="True">
+                                            <Trigger.EnterActions>
+                                                <BeginStoryboard Name="CardStatusPulse">
+                                                    <Storyboard AutoReverse="True" RepeatBehavior="Forever">
+                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                                         From="1" To=".55" Duration="0:0:1.6"/>
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </Trigger.EnterActions>
+                                            <Trigger.ExitActions><RemoveStoryboard BeginStoryboardName="CardStatusPulse"/></Trigger.ExitActions>
+                                        </Trigger>
+                                        <DataTrigger Binding="{Binding NetworkConnected}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusInfo}"/></DataTrigger>
+                                        <DataTrigger Binding="{Binding IsPaused}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusPaused}"/></DataTrigger>
+                                        <DataTrigger Binding="{Binding IsAlertFlashing}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusDanger}"/></DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                    </StackPanel>
+                    <DockPanel Grid.Column="1">
+                        <TextBlock Text="{Binding PauseBadgeText}" DockPanel.Dock="Right" Margin="0,0,8,0" Style="{StaticResource Mono}" Foreground="{DynamicResource StatusPaused}"/>
+                        <TextBlock
+                               Text="{Binding HeaderStatusText}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"/>
+
+                    </DockPanel>
+                    <Border Grid.Column="2"
+                            Background="{DynamicResource ElevatedBg}"
+                            CornerRadius="4"
+                            Padding="5,1"
+                            Visibility="{Binding IsLockedClickThrough, Converter={StaticResource BoolToVis}}"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="穿透" FontSize="10" Foreground="{DynamicResource TextSecondary}"/>
+                    </Border>
+                    <Button Grid.Column="3" Content="×" Width="22" Height="22" Padding="0" Margin="6,0,0,0"
+                            Style="{StaticResource Ghost}"
+                            VerticalAlignment="Center" Focusable="False" ToolTip="收起详情卡片"
+                            AutomationProperties.Name="收起详情卡片"
+                            Visibility="{Binding IsCompanion, ElementName=Card, Converter={StaticResource BoolToVis}}"
+                            Click="OnDismissClick"/>
+                </Grid>
+
+                <!-- 第 1 行：专门网络状态 -->
+                <Grid Margin="0,0,0,5">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="78"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="专门网络"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextMuted}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding SpecialNetworkText}"
+                               ToolTip="{Binding SpecialNetworkText}"
+                               FontSize="12" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Mono}">
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding NetworkConnected}" Value="True"><Setter Property="Foreground" Value="{DynamicResource StatusInfo}"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+
+                <!-- 第 2 行：VPN / 代理状态 -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="78"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="VPN / 代理"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextMuted}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding VpnText}"
+                               ToolTip="{Binding VpnText}"
+                               FontSize="12" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Mono}">
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding VpnState}" Value="Standby"><Setter Property="Foreground" Value="{DynamicResource StatusWarning}"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding VpnState}" Value="Active"><Setter Property="Foreground" Value="{DynamicResource StatusWarning}"/></DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding VpnState}" Value="Active"/>
+                                            <Condition Binding="{Binding NetworkConnected}" Value="True"/>
+                                            <Condition Binding="{Binding IsPaused}" Value="False"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Foreground" Value="{DynamicResource StatusDanger}"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+
+                <!-- 事前锁定安全保护条（非告警态） -->
+                <Border Margin="0,9,0,0"
+                        Background="{DynamicResource StatusSafeSubtle}"
+                        BorderBrush="{DynamicResource StatusSafe}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="9,6"
+                        Visibility="{Binding ShowPreemptiveLockBar, Converter={StaticResource BoolToVis}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="解除锁定" Style="{StaticResource SubtleWarning}"
+                                Padding="7,3" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"
+                                Click="OnUnlockNetworkClick"/>
+                        <TextBlock Text="{Binding PreemptiveLockSummary}" ToolTip="{Binding PreemptiveLockSummary}"
+                                   FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource StatusSafe}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </Border>
+
+                <!-- 冲突告警 / 拔线确认展开栏 -->
+                <Border Margin="0,9,0,0"
+                        Background="{DynamicResource StatusDangerSubtle}"
+                        BorderBrush="{DynamicResource StatusDanger}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="9,7"
+                        Visibility="{Binding IsAlertBannerVisible, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding AlertTitle}"
+                                   FontSize="12"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource StatusDanger}"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding AlertDetail}" MaxHeight="120" TextTrimming="CharacterEllipsis" ToolTip="{Binding AlertDetail}" FontFamily="{DynamicResource MonoFontFamily}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextPrimary}"
+                                   Margin="0,3,0,0"
+                                   TextWrapping="Wrap"/>
+
+                        <UniformGrid Columns="2"
+                                     Margin="0,8,0,0"
+                                     Visibility="{Binding ShowConflictActionButtons, Converter={StaticResource BoolToVis}}">
+                            <Button Content="立即关闭 VPN"
+                                    Style="{StaticResource Danger}" BorderBrush="{DynamicResource StatusDanger}"
+                                    Padding="6,5"
+                                    FontSize="12"
+                                    Margin="0,0,4,0"
+                                    Click="OnCloseVpnNowClick"/>
+                            <Button Content="暂停 10 分钟"
+                                    Padding="6,5"
+                                    FontSize="12"
+                                    Margin="4,0,0,0"
+                                    Click="OnPause10MinutesClick"/>
+                        </UniformGrid>
+                        <UniformGrid Columns="2" Margin="0,8,0,0"
+                                     Visibility="{Binding WiredLinkDownPending, Converter={StaticResource BoolToVis}}">
+                            <Button Content="关闭 VPN 并解锁网口" Style="{StaticResource Danger}"
+                                    Padding="6,5" FontSize="11.5" Margin="0,0,4,0" Click="OnResolveCloseClick"/>
+                            <Button Content="保持 VPN 并解锁网口" Style="{StaticResource Primary}"
+                                    Padding="6,5" FontSize="11.5" Margin="4,0,0,0" Click="OnResolveKeepClick"/>
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\VpnCampusGuard.ico</ApplicationIcon>
+    <AssemblyName>VpnCampusGuard</AssemblyName>
+    <RootNamespace>VpnCampusGuard</RootNamespace>
+    <StartupObject>VpnCampusGuard.Program</StartupObject>
+    <VersionPrefix>1.0.0</VersionPrefix>
+    <VersionSuffix></VersionSuffix>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).0</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Company>VpnCampusGuard Open Source</Company>
+    <Copyright>Copyright (c) 2026 VpnCampusGuard</Copyright>
+    <NeutralLanguage>zh-CN</NeutralLanguage>
+    <Product>VPN 与专门网络互斥卫士 (VpnCampusGuard)</Product>
+    <Description>Windows 10/11 原生桌面专门网络（校园网）与 VPN/代理互斥守护工具</Description>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="VpnCampusGuard.Tests" />
+    <Resource Include="Assets\VpnCampusGuard.ico" />
+    <Resource Include="Assets\Stickers\*.gif" />
+  </ItemGroup>
+
+</Project>
