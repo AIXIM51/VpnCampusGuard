@@ -107,6 +107,31 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnPickRunningVpnFirewallProgramsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ProcessPickerDialog(_viewModel.GetVpnFirewallCandidates(), "选择要记住的 VPN 程序",
+            "只勾选需要在校园网内禁止联网的 VPN 程序。可按程序名或文件位置搜索。",
+            "记住所选程序", "已记住") { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.SelectedCandidates.Count > 0)
+            _viewModel.AddKnownVpnPrograms(dialog.SelectedCandidates.Select(candidate => candidate.ExecutablePath));
+    }
+
+    private void OnPickVpnExecutableClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择 VPN 程序", Filter = "可执行程序 (*.exe)|*.exe", CheckFileExists = true, Multiselect = true
+        };
+        if (dialog.ShowDialog(this) == true)
+            _viewModel.AddKnownVpnPrograms(dialog.FileNames);
+    }
+
+    private void OnRemoveKnownVpnProgramClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton { DataContext: KnownVpnProgramRow row })
+            _viewModel.RemoveKnownVpnProgram(row.Path);
+    }
+
     private void OnPickAutoHideProcessesClick(object sender, RoutedEventArgs e)
     {
         var candidates = _viewModel.GetAutoHideProcessCandidates(forExclusions: false);

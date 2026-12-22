@@ -221,7 +221,8 @@ public sealed class GuardCoordinator : IGuardCoordinator
 
     public void ResumeMonitoring() => SetPause(null);
 
-    public Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default)
+    public Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default,
+        IReadOnlyCollection<string>? removedVpnPaths = null)
     {
         ArgumentNullException.ThrowIfNull(newConfig);
         AppConfig copy;
@@ -230,7 +231,19 @@ public sealed class GuardCoordinator : IGuardCoordinator
         {
             return Task.FromResult(OperationResult.Fail("配置无效。", ex.Message));
         }
-        return InSessionAsync((session, token) => ApplyConfigAsync(session, copy, explicitAutoStart: false, token), cancellationToken);
+        var removed = VpnExecutablePathPolicy.Normalize(removedVpnPaths);
+        return InSessionAsync((session, token) =>
+        {
+            // 在巡检使用的同一串行区内合并，保留用户点保存后才发现的程序。
+            var current = Volatile.Read(ref _config).PreemptiveLock;
+            var draft = copy.PreemptiveLock;
+            var comparer = StringComparer.OrdinalIgnoreCase;
+            draft.ExcludedVpnExecutablePaths = current.ExcludedVpnExecutablePaths.Union(removed, comparer)
+                .Except(draft.KnownVpnExecutablePaths.Except(removed, comparer), comparer).ToList();
+            draft.KnownVpnExecutablePaths = draft.KnownVpnExecutablePaths.Union(current.KnownVpnExecutablePaths, comparer)
+                .Except(draft.ExcludedVpnExecutablePaths, comparer).ToList();
+            return ApplyConfigAsync(session, copy, explicitAutoStart: false, token);
+        }, cancellationToken);
     }
 
     public Task<OperationResult> SetAutoStartAsync(bool enabled, CancellationToken cancellationToken = default) =>
@@ -285,7 +298,8 @@ public sealed class GuardCoordinator : IGuardCoordinator
         {
             var config = Volatile.Read(ref _config);
             var vpn = _detectVpn(config, _adapters.Capture(config.VpnDetection), token);
-            var result = await session.NetworkLock.UnlockAllAsync(config.PreemptiveLock, vpn.Status.State, token).ConfigureAwait(false);
+            var result = await session.NetworkLock.UnlockAllAsync(config.PreemptiveLock, vpn.Status.State, token,
+                CurrentSnapshot.SpecialNetwork.IsConnected).ConfigureAwait(false);
             PublishLockChanges(session, config, vpn.Status);
             session.Signal();
             return result;
@@ -322,10 +336,10 @@ public sealed class GuardCoordinator : IGuardCoordinator
         }, cancellationToken);
     }
 
-    public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates()
+    public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _vpn.GetRunningProcessCandidates(Volatile.Read(ref _config).VpnDetection);
+        return _vpn.GetRunningProcessCandidates(Volatile.Read(ref _config).VpnDetection, distinguishExecutablePaths);
     }
 
     public IReadOnlyList<GuardLogEntry> GetRecentLogs(int maxCount = 200) => _logger.GetRecentLogs(maxCount);
@@ -602,7 +616,8 @@ public sealed class GuardCoordinator : IGuardCoordinator
                 status = GuardOverallStatus.Paused;
             return PublishLocked(state.SpecialNetwork, state.Vpn.Status, status, pause,
                 status is GuardOverallStatus.Safe or GuardOverallStatus.Paused ? null : session.Incident,
-                session.NetworkLock.GetStatus(Volatile.Read(ref _config), state.Vpn.Status.State, pause.HasValue), autoHide);
+                session.NetworkLock.GetStatus(Volatile.Read(ref _config), state.Vpn.Status.State, pause.HasValue,
+                    state.SpecialNetwork.IsConnected), autoHide);
         }
     }
 
@@ -708,7 +723,7 @@ public sealed class GuardCoordinator : IGuardCoordinator
             var pause = ActivePause();
             PublishLocked(current.SpecialNetwork, vpn,
                 pause.HasValue ? GuardOverallStatus.Paused : current.OverallStatus, pause, current.ActiveOrRecentConflict,
-                session.NetworkLock.GetStatus(config, vpn.State, pause.HasValue));
+                session.NetworkLock.GetStatus(config, vpn.State, pause.HasValue, current.SpecialNetwork.IsConnected));
         }
     }
 
@@ -754,7 +769,42 @@ public sealed class GuardCoordinator : IGuardCoordinator
             fast = await MeasureLockStateAsync(session, token).ConfigureAwait(false);
         }
         var network = await probe.ConfigureAwait(false);
+        if (reconcile)
+        {
+            token.ThrowIfCancellationRequested();
+            var config = LearnVpnExecutablePaths(fast.Config, fast.Vpn);
+            var paused = IsPaused(session);
+            var revision = session.ObservedPauseRevision;
+            await session.NetworkLock.ReconcileFirewallAsync(config, network.IsConnected, paused, token,
+                () => CanAct(session, revision)).ConfigureAwait(false);
+        }
         return new(network, fast.Vpn);
+    }
+
+    private AppConfig LearnVpnExecutablePaths(AppConfig config, VpnDetector.Detection vpn)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var settings = config.PreemptiveLock;
+        var added = VpnExecutablePathPolicy.Normalize(vpn.Processes.Select(p => p.Info.ExecutablePath))
+            .Except(settings.KnownVpnExecutablePaths, comparer).Except(settings.ExcludedVpnExecutablePaths, comparer).ToArray();
+        if (added.Length == 0)
+            return config;
+
+        var updated = ConfigStore.Copy(config);
+        updated.PreemptiveLock.KnownVpnExecutablePaths.AddRange(added);
+        try
+        {
+            _store.Save(updated);
+            Volatile.Write(ref _config, updated);
+            _logger.Write(LogSeverity.Info, "网络锁定", $"已自动记住 {added.Length} 个 VPN 程序路径。");
+            return updated;
+        }
+        catch (Exception ex) when (IsConfigWriteError(ex))
+        {
+            _logger.Write(LogSeverity.Warning, "配置", "无法保存自动发现的 VPN 程序。", ex.Message);
+            // 保存失败也可使用本次发现的路径；防火墙操作有独立恢复账本。
+            return updated;
+        }
     }
 
     private static bool IsConflict(Measurement state) => state.SpecialNetwork.IsConnected && state.Vpn.Status.State == VpnDetectionState.Active;

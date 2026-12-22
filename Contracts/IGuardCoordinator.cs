@@ -58,7 +58,8 @@ public interface IGuardCoordinator : IDisposable
     /// <summary>
     /// 持久化保存新配置并立即热生效（包含巡检间隔调整、计划任务状态同步及重扫）。
     /// </summary>
-    Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default);
+    Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default,
+        IReadOnlyCollection<string>? removedVpnPaths = null);
 
     /// <summary>独立切换 Windows 计划任务免 UAC 自启状态，并同步持久化到当前配置。</summary>
     Task<OperationResult> SetAutoStartAsync(bool enabled, CancellationToken cancellationToken = default);
@@ -79,7 +80,7 @@ public interface IGuardCoordinator : IDisposable
     Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn, CancellationToken cancellationToken = default);
 
     /// <summary>枚举当前运行中的去重进程列表，供前端“从当前运行进程列表勾选添加”使用。</summary>
-    IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates();
+    IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false);
 
     /// <summary>获取最近 N 条日志（默认最多 200 条，按时间升序或最新在后由调用方/前端控制，约定返回按 Sequence 升序的最近 maxCount 条）。</summary>
     IReadOnlyList<GuardLogEntry> GetRecentLogs(int maxCount = 200);

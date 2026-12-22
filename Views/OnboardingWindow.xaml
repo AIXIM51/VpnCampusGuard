@@ -20,10 +20,10 @@
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
                 <StackPanel Visibility="{Binding IsStep1, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="开着 VPN 时，帮您防住误连校园网" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
-                    <TextBlock Text="忘了关 VPN 就自动连回校园网？我们用两道防线帮您守住：" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,14"/>
-                    <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="提前拦住（主力保护）" Style="{StaticResource Section}"/><TextBlock Text="只要您开着 VPN，软件就会提前把校园网 Wi-Fi 和指定网口“上锁”。就算手滑点到，或者电脑想自动重连，也连不上去，学校后台不会留下记录。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
-                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="万一连上，立刻救场（最后兜底）" Style="{StaticResource Section}"/><TextBlock Text="就算真的同时连上了，软件也会马上弹出醒目提醒，或自动帮您把 VPN 和电脑代理一起关掉，不留隐患。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <TextBlock Text="防止校园网和 VPN 误连在一起" Style="{StaticResource Heading}" TextWrapping="Wrap" Margin="0,6,0,10"/>
+                    <TextBlock Text="怕电脑自动连回校园网，或者在学校误点 VPN？软件有两道防线：" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,14"/>
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="提前拦住（主力保护）" Style="{StaticResource Section}"/><TextBlock Text="开着 VPN 时，软件会提前锁住指定的校园无线网和有线网口。连着校园网时，也会提前拦住已经记住的 VPN 程序联网。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="万一连上，立刻救场（事后兜底）" Style="{StaticResource Section}"/><TextBlock Text="如果两边还是同时连上了，软件会按您的选择弹出醒目提醒，或自动关掉 VPN 并恢复电脑的上网设置。" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/></StackPanel></Border>
                     <TextBlock Text="平时照常上网就行，下面花 30 秒做好设置，以后就全自动了。" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" Margin="0,14,0,0"/>
                 </StackPanel>
                 <StackPanel Visibility="{Binding IsStep2, Converter={StaticResource BoolToVis}}">

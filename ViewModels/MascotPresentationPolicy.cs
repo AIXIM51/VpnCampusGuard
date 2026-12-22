@@ -3,7 +3,7 @@ namespace VpnCampusGuard.ViewModels;
 public enum MascotVisualState
 {
     CampusProtected, PreemptiveLocked, WiredLinkDownPending, AutoHandling, AutoResolved,
-    ConflictAlert, EscalatedAlert, Paused, Idle, VpnNoConflict
+    ConflictAlert, EscalatedAlert, Paused, Idle, VpnNoConflict, CampusFirewallLocked
 }
 
 public enum MascotBubbleTone { Safe, Locked, Paused, Alert }
@@ -20,16 +20,21 @@ public static class MascotPresentationPolicy
     private static readonly IReadOnlyList<string> EggPokes = ["别戳鱼肚皮啦，本鱼一直在认真看网呢！", "再戳本鱼就要翻身躺平吐泡泡啦，咕噜~"];
 
     public static MascotVisualState Resolve(bool paused, bool escalated, bool conflict, bool wiredPending,
-        bool autoHandling, bool autoResolved, bool preemptiveLocked, bool campusProtected, bool vpnActive) =>
+        bool autoHandling, bool autoResolved, bool preemptiveLocked, bool campusProtected, bool vpnActive,
+        bool campusFirewallLocked = false) =>
         paused ? MascotVisualState.Paused : escalated ? MascotVisualState.EscalatedAlert : conflict ? MascotVisualState.ConflictAlert :
         wiredPending ? MascotVisualState.WiredLinkDownPending : autoHandling ? MascotVisualState.AutoHandling :
         autoResolved ? MascotVisualState.AutoResolved : preemptiveLocked ? MascotVisualState.PreemptiveLocked :
+        campusFirewallLocked && campusProtected && !vpnActive ? MascotVisualState.CampusFirewallLocked :
         campusProtected ? MascotVisualState.CampusProtected : vpnActive ? MascotVisualState.VpnNoConflict : MascotVisualState.Idle;
 
     public static MascotPresentation Get(MascotVisualState state, string? pauseBadge = null) => state switch
     {
         MascotVisualState.CampusProtected => new(MascotBubbleTone.Safe, "连上校园网啦，本鱼帮你安心看着，咕噜~", "校园网受保护 · 没开 VPN", CampusPokes),
         MascotVisualState.PreemptiveLocked => new(MascotBubbleTone.Locked, "校园网门锁死啦，安心用 VPN 吧，咕噜~", "校园网已提前上锁 · VPN 安全运行中", LockedPokes),
+        MascotVisualState.CampusFirewallLocked => new(MascotBubbleTone.Locked,
+            "连上校园网啦，已知 VPN 也提前禁网守好啦，咕噜~", "校园网受保护 · 已提前禁止已知 VPN 联网",
+            ["校园网在线，已知 VPN 都被本鱼挡在门外啦~", "放心用校园网吧，误点 VPN 也不会漏流量，咕噜！"]),
         MascotVisualState.WiredLinkDownPending => new(MascotBubbleTone.Alert, "网线断啦！本鱼先把网口锁上防插错，快点我确认！", "网口已临时锁定 · 点本鱼选择放行", ["网线刚拔掉，怕插错校园网先锁上啦，快点本鱼选一下！"]),
         MascotVisualState.AutoHandling => new(MascotBubbleTone.Alert, "抓到冲突啦！本鱼正在火速拔线处理…", "发现冲突 · 本鱼正在处理中", ["别急别急，本鱼正在帮你把冲突按下去…"]),
         MascotVisualState.AutoResolved => new(MascotBubbleTone.Safe, "搞定！本鱼刚把冲突的 VPN 关掉啦，咕噜~", "刚自动处理完一次冲突", ["刚才差点撞车，已经被本鱼安全拦下啦！"]),

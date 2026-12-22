@@ -10,7 +10,8 @@ internal sealed class VpnDetector(SystemProxyService proxy, AdapterClassifier cl
     {
         "Idle", "System", "Registry", "Secure System", "Memory Compression", "smss", "csrss", "wininit", "winlogon",
         "services", "lsass", "lsaiso", "svchost", "conhost", "dwm", "fontdrvhost", "audiodg", "spoolsv", "Wudfhost",
-        "sihost", "taskhostw", "RuntimeBroker", "explorer"
+        "sihost", "taskhostw", "RuntimeBroker", "explorer", "cmd", "powershell", "pwsh", "netsh", "msiexec",
+        "taskmgr", "regedit", "rundll32", "dllhost", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost"
     };
 
     internal sealed record ProcessMatch(DetectedProcessInfo Info, DateTime? StartedAtUtc);
@@ -87,7 +88,7 @@ internal sealed class VpnDetector(SystemProxyService proxy, AdapterClassifier cl
         return matches;
     }
 
-    public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(VpnDetectionConfig config)
+    public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(VpnDetectionConfig config, bool distinguishExecutablePaths = false)
     {
         var names = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
         var rules = Rules(config);
@@ -95,11 +96,13 @@ internal sealed class VpnDetector(SystemProxyService proxy, AdapterClassifier cl
         {
             if (IsSystemProcess(name))
                 return;
-            if (!names.TryGetValue(name, out var candidate))
-                names.Add(name, candidate = new Candidate(name));
+            var path = distinguishExecutablePaths ? TryReadText(() => process.MainModule?.FileName) : null;
+            var key = distinguishExecutablePaths ? name + "\0" + path : name;
+            if (!names.TryGetValue(key, out var candidate))
+                names.Add(key, candidate = new Candidate(name));
             candidate.Count++;
             candidate.Title ??= TryReadText(() => process.MainWindowTitle);
-            candidate.Path ??= TryReadText(() => process.MainModule?.FileName);
+            candidate.Path ??= distinguishExecutablePaths ? path : TryReadText(() => process.MainModule?.FileName);
         }, CancellationToken.None);
         return names.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(c => new RunningProcessCandidate
         {

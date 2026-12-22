@@ -161,6 +161,8 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
     }
 
     public bool HasPreemptiveLocks => _lastSnapshot?.PreemptiveLock.HasActiveLocks == true;
+    private static bool HasForwardLocks(GuardStateSnapshot snapshot) =>
+        snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0;
     public bool WiredLinkDownPending => _lastSnapshot?.PreemptiveLock.WiredLinkDownPending == true;
     public string PreemptiveLockSummary => _lastSnapshot?.PreemptiveLock.SummaryText ?? string.Empty;
 
@@ -275,9 +277,10 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
             snapshot.PreemptiveLock.WiredLinkDownPending,
             snapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling && incident?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess,
             IsShowingAutoResult && incident?.Outcome == ConflictResolutionOutcome.AutoClosedSuccess,
-            snapshot.PreemptiveLock.HasActiveLocks,
+            HasForwardLocks(snapshot),
             snapshot.SpecialNetwork.IsConnected,
-            snapshot.Vpn.State != VpnDetectionState.Off);
+            snapshot.Vpn.State != VpnDetectionState.Off,
+            snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied));
         var presentation = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText);
         CurrentMascotBubbleTone = presentation.Tone;
         RefreshMascotHoverText();
@@ -398,7 +401,9 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 
         if (snapshot.PreemptiveLock.HasActiveLocks)
         {
-            HeaderStatusText = "校园网已前置锁定 · 安全保护中";
+            HeaderStatusText = HasForwardLocks(snapshot) ? "校园网已前置锁定 · 安全保护中"
+                : snapshot.SpecialNetwork.IsConnected && snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied)
+                    ? "校园网在线 · 已禁 VPN 联网" : "VPN 联网限制待确认或恢复";
             IsAlertFlashing = false;
             IsAlertBannerVisible = false;
             ShowConflictActionButtons = false;
@@ -445,9 +450,10 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
                 _lastSnapshot.PreemptiveLock.WiredLinkDownPending,
                 _lastSnapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling && _lastSnapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess,
                 false,
-                _lastSnapshot.PreemptiveLock.HasActiveLocks,
+                HasForwardLocks(_lastSnapshot),
                 _lastSnapshot.SpecialNetwork.IsConnected,
-                _lastSnapshot.Vpn.State != VpnDetectionState.Off);
+                _lastSnapshot.Vpn.State != VpnDetectionState.Off,
+                _lastSnapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied));
             CurrentMascotBubbleTone = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText).Tone;
             IsStickerLoopForever = false;
             if (previousMascotState != CurrentMascotVisualState)

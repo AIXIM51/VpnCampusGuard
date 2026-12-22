@@ -259,9 +259,10 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <CheckBox Content="启用事前零暴露网络锁定（主防线）" IsChecked="{Binding PreemptiveLockEnabled}"/>
-                                <CheckBox Content="Wi-Fi 事前拦截（过滤精确校园网 SSID）" IsChecked="{Binding LockWifiEnabled}" Margin="0,10,0,0"/>
-                                <CheckBox Content="有线网口事前禁用与拔线即锁口" IsChecked="{Binding LockWiredEnabled}" Margin="0,10,0,0"/>
-                                <CheckBox Content="VPN 待机态（仅进程运行）即触发锁定" IsChecked="{Binding LockOnVpnStandby}" Margin="0,10,0,0"/>
+                                <TextBlock Text="防开 VPN 时误连校园网" Style="{StaticResource Section}" Margin="0,14,0,0"/>
+                                <CheckBox Content="屏蔽校园网 Wi-Fi（仅精确 Wi-Fi 名称）" IsChecked="{Binding LockWifiEnabled}" Margin="0,10,0,0"/>
+                                <CheckBox Content="禁用受管控有线网口与拔线即锁口" IsChecked="{Binding LockWiredEnabled}" Margin="0,10,0,0"/>
+                                <CheckBox Content="VPN 仅后台挂起时也提前上锁" IsChecked="{Binding LockOnVpnStandby}" Margin="0,10,0,0"/>
                                 <TextBlock Text="{Binding PreemptiveLock.SummaryText}" Style="{StaticResource Caption}" Margin="0,16,0,0"/>
                                 <TextBlock Text="{Binding SkippedWildcardSsidsText}" Foreground="{DynamicResource StatusWarning}"
                                            FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
@@ -288,6 +289,53 @@
                                         </DataGridTemplateColumn>
                                         <DataGridCheckBoxColumn Header="已锁定" Binding="{Binding IsLockedByGuard}" Width="70"/>
                                         <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="防连校园网时误开 VPN" Style="{StaticResource Section}"/>
+                                <CheckBox Content="连校园网时提前禁止已知 VPN 联网" IsChecked="{Binding LockVpnOutboundOnCampus}"
+                                          IsEnabled="{Binding PreemptiveLockEnabled}" Margin="0,6,0,14"/>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="从正在运行的软件选择" Click="OnPickRunningVpnFirewallProgramsClick" Margin="0,0,8,0"/>
+                                        <Button Content="手动选择 .exe 程序" Click="OnPickVpnExecutableClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="已记住的 VPN 程序" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock Text="还没有记住任何 VPN 程序。在外面开过一次 VPN，或点击上方按钮手动添加后，以后连校园网就会自动禁止它们联网。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                           Visibility="{Binding HasNoKnownVpnPrograms, Converter={StaticResource BoolToVis}}"/>
+                                <DataGrid ItemsSource="{Binding KnownVpnPrograms}" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="200" Margin="0,8,0,0">
+                                    <DataGrid.Style>
+                                        <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasNoKnownVpnPrograms}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DataGrid.Style>
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="程序" Binding="{Binding Name}" Width="140"/>
+                                        <DataGridTemplateColumn Header="路径" Width="*">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Path}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="72"/>
+                                        <DataGridTemplateColumn Width="66">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="移除" Style="{StaticResource Ghost}" Foreground="{DynamicResource StatusDanger}"
+                                                            Padding="6,4" Click="OnRemoveKnownVpnProgramClick"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </StackPanel>
@@ -421,9 +469,10 @@
                                         <RadioButton GroupName="Conflict" Content="自动关闭 VPN 并清理代理" IsChecked="{Binding IsAutoCloseConflictMode}" Margin="0,0,6,0"/>
                                         <RadioButton GroupName="Conflict" Content="仅置顶强提醒" IsChecked="{Binding IsAlertOnlyConflictMode}"/>
                                     </StackPanel>
-                                    <TextBlock Text="冲突处置" Style="{StaticResource Section}" Margin="0"/>
+                                    <TextBlock Text="事后兜底处置" Style="{StaticResource Section}" Margin="0"/>
                                 </DockPanel>
-                                <TextBlock Text="自动处置会结束命中进程。反复启动触发熔断时，将持续置顶提醒，等待手动处理。" Style="{StaticResource Caption}" Margin="0,8,0,14"/>
+                                <TextBlock Text="仅当校园网与 VPN 仍同时生效（未被事前锁定拦住）时触发。自动关闭会清理代理并结束 VPN 进程；反复复活时改为持续置顶提醒。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,14"/>
                                 <CheckBox Content="冲突时播放提示音" IsChecked="{Binding PlayAlertSound}"/>
                             </StackPanel>
                         </Border>
@@ -592,7 +641,8 @@
                     </DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
                         <TextBlock Text="级别" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <ComboBox Width="124" ItemsSource="{Binding LogFilterOptions}" SelectedItem="{Binding LogFilterSeverity}"/>
+                        <ComboBox Width="124" ItemsSource="{Binding LogFilterOptions}" DisplayMemberPath="Label"
+                                  SelectedValuePath="Value" SelectedValue="{Binding LogFilterSeverity}"/>
                         <TextBlock Text="最近 200 条 · 最新置顶" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="14,0,0,0"/>
                     </DockPanel>
                     <Border Style="{StaticResource Card}" Padding="8" Margin="0">

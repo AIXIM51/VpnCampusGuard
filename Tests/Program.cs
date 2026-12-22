@@ -39,6 +39,12 @@ internal static class Program
             ("全屏排除白名单与多屏范围", TestAutoHideFullscreenScope),
             ("紧急告警穿透与免打扰彻底静默", TestAutoHideUrgentVisibility),
             ("版本单一源头与语义化格式校验", TestAppVersionInfo),
+            ("反向防护与旧配置、旧账本兼容", TestFirewallLegacyFiles),
+            ("校园网自动封锁 VPN 与名单变更、离网解锁", TestFirewallReconcile),
+            ("防火墙写前记账、失败回滚与崩溃急救", TestFirewallRecovery),
+            ("全方向手动解锁、防回锁与退出恢复", TestFirewallEmergencyUnlock),
+            ("防火墙路径保护与安全规则名", TestFirewallPathPolicy),
+            ("下拉选项中文回退与反向封锁桌宠提示", TestFirewallPresentation),
         };
         foreach (var test in tests)
         {
@@ -465,11 +471,159 @@ internal static class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.0.0");
-        Assert(AppVersionInfo.DisplayVersion == "v1.0.0");
+        Assert(AppVersionInfo.CurrentVersion == "1.1.0");
+        Assert(AppVersionInfo.DisplayVersion == "v1.1.0");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");
+        return Task.CompletedTask;
+    }
+
+    private static Task TestFirewallLegacyFiles()
+    {
+        var (_, paths, _, _) = Create();
+        Directory.CreateDirectory(paths.DataDirectory);
+        File.WriteAllText(paths.ConfigFilePath, """{"SchemaVersion":1,"PreemptiveLock":{"Enabled":true}}""");
+        File.WriteAllText(paths.NetworkLockLedgerPath, """{"Wifi":[{"Ssid":"Campus","Applied":true}],"Wired":[]}""");
+        var config = new ConfigStore(paths).Load(new GuardLogger(paths));
+        var ledger = new NetworkLockLedgerStore(paths).Load();
+        Assert(config.SchemaVersion == 1 && config.PreemptiveLock.LockVpnOutboundOnCampus);
+        Assert(config.PreemptiveLock.KnownVpnExecutablePaths.Count == 0);
+        Assert(ledger.HasEntries && ledger.Wifi.Single().Ssid == "Campus" && ledger.FirewallEntries.Length == 0);
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestFirewallReconcile()
+    {
+        var (service, paths, config, fake) = Create();
+        var root = paths.DataDirectory;
+        var vpn = Path.Combine(root, "示例 VPN.exe");
+        var updated = Path.Combine(root, "另一个 VPN.exe");
+        var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
+        config.PreemptiveLock.KnownVpnExecutablePaths = [vpn, vpn.ToUpperInvariant()];
+        var token = CancellationToken.None;
+        var ledger = new NetworkLockLedgerStore(paths);
+        await service.ReconcileFirewallAsync(config, true, true, token);
+        Assert(fake.Firewall.Count == 0);
+        await service.ReconcileFirewallAsync(config, true, false, token, () => false);
+        Assert(fake.Firewall.Count == 0);
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(fake.Firewall.SequenceEqual([(name, vpn, true)]));
+        Assert(ledger.Load().FirewallEntries.Single() is { Applied: true });
+        var status = service.GetStatus(config, VpnDetectionState.Off, paused: false, campusConnected: true);
+        Assert(status.HasActiveLocks && status.LockedFirewallRules.Single().LockedAt != default
+            && status.SummaryText == "校园网在线 · 已禁止 1 个已知 VPN 联网");
+
+        config.PreemptiveLock.KnownVpnExecutablePaths = [updated];
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(fake.Firewall[1] == (name, vpn, false) && fake.Firewall[2].Path == updated && fake.Firewall[2].Blocked);
+        await service.ReconcileFirewallAsync(config, false, false, token);
+        Assert(fake.Firewall.Count == 4 && fake.Firewall[^1].Path == updated && !fake.Firewall[^1].Blocked);
+        Assert(!ledger.Load().HasEntries);
+    }
+
+    private static async Task TestFirewallRecovery()
+    {
+        var (service, paths, config, fake) = Create();
+        var root = paths.DataDirectory;
+        var vpn = Path.Combine(root, "VPN.exe");
+        var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
+        var ledger = new NetworkLockLedgerStore(paths);
+        var token = CancellationToken.None;
+        config.PreemptiveLock.KnownVpnExecutablePaths = [vpn];
+        var fail = true;
+        fake.FirewallHook = (_, blocked) =>
+        {
+            Assert(blocked && !ledger.Load().FirewallEntries.Single().Applied);
+            var script = File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath);
+            Assert(script.Contains($"netsh.exe\" advfirewall firewall delete rule name=\"{name}\"\r\nif errorlevel 1 set \"VCG_FAILED=1\""));
+            return fail ? new(LockCommandOutcome.Failed) : new(LockCommandOutcome.Unknown);
+        };
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(!ledger.Load().HasEntries);
+        fail = false;
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(ledger.Load().FirewallEntries.Single() is { Applied: false });
+
+        var afterCrash = new FakeExecutor();
+        var restarted = new PreemptiveNetworkLockService(ledger, afterCrash, new GuardLogger(paths));
+        await restarted.ReconcileFirewallAsync(config, false, false, token);
+        Assert(afterCrash.Firewall.SequenceEqual([(name, vpn, false)]));
+        Assert(!ledger.Load().HasEntries && !File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath).Contains(name));
+    }
+
+    private static async Task TestFirewallEmergencyUnlock()
+    {
+        var (service, paths, config, fake) = Create();
+        var root = paths.DataDirectory;
+        var vpn = Path.Combine(root, "VPN.exe");
+        var id = Guid.NewGuid();
+        config.SpecialNetwork.Rules = [new() { Enabled = true, Ssids = ["Campus"] }];
+        config.PreemptiveLock.ManagedWiredAdapters = [new() { Id = id.ToString(), Name = "Ethernet", Description = "Real" }];
+        config.PreemptiveLock.KnownVpnExecutablePaths = [vpn];
+        var token = CancellationToken.None;
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [Wired(id, false, false)],
+            new HashSet<Guid>(), () => { }, token);
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        var ledger = new NetworkLockLedgerStore(paths);
+        Assert(ledger.Load() is { Wifi.Length: 1, Wired.Length: 1, FirewallEntries.Length: 1 });
+        Assert((await service.UnlockAllAsync(config.PreemptiveLock, VpnDetectionState.Active, token, campusConnected: true)).Success);
+        Assert(!ledger.Load().HasEntries && fake.Wifi[^1] == ("Campus", false) && fake.Wired[^1] == (id, true)
+            && fake.Firewall[^1] is { Blocked: false });
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(fake.Firewall.Count == 2);
+        await service.ReconcileFirewallAsync(config, false, false, token);
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(fake.Firewall.Count == 3 && fake.Firewall[^1].Blocked);
+        Assert((await service.UnlockAllAsync(config.PreemptiveLock, VpnDetectionState.Off, token, campusConnected: true)).Success);
+        service.ConfigurationChanged();
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(fake.Firewall.Count == 5 && fake.Firewall[^1].Blocked);
+        Assert((await service.StopAsync(token)).Success);
+        Assert(fake.Firewall.Count == 6 && !fake.Firewall[^1].Blocked && !ledger.Load().HasEntries);
+    }
+
+    private static async Task TestFirewallPathPolicy()
+    {
+        var (service, paths, config, fake) = Create();
+        var root = paths.DataDirectory;
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string[] rejected =
+        [
+            Path.Combine(windows, "System32", "svchost.exe"), Path.Combine(windows, "VPNName.exe"),
+            Path.Combine(root, "PoWeRsHeLl.exe"), Path.Combine(root, "pwsh.exe"), Path.Combine(root, "SearchHost.exe"),
+            Path.Combine(root, "VpnCampusGuard.exe"), Environment.ProcessPath!,
+            Path.Combine(root, "bad\n.exe"), Path.Combine(root, "bad\r.exe"), Path.Combine(root, "bad\0.exe"),
+            Path.Combine(root, "bad\".exe"), Path.Combine(root, "*.exe"), Path.Combine(root, "?.exe"),
+            Path.Combine(root, "bad.txt"), "relative.exe"
+        ];
+        Assert(rejected.All(p => VpnExecutablePathPolicy.TryNormalize(p) is null));
+        var vpn = Path.Combine(root, "VPN.exe");
+        var alias = Path.Combine(root, "sub", "..", "vpn.EXE");
+        Assert(VpnExecutablePathPolicy.Normalize([alias, vpn, .. rejected]).Count == 1);
+        var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
+        Assert(name == NetshNetworkLockExecutor.FirewallRuleName(vpn.ToUpperInvariant()));
+        Assert(NetshNetworkLockExecutor.IsFirewallRuleName(name));
+        Assert(!NetshNetworkLockExecutor.IsFirewallRuleName(name + "\" & echo"));
+        config.PreemptiveLock.KnownVpnExecutablePaths = [.. rejected, vpn];
+        await service.ReconcileFirewallAsync(config, true, false, CancellationToken.None);
+        Assert(fake.Firewall.SequenceEqual([(name, vpn, true)]));
+    }
+
+    private static Task TestFirewallPresentation()
+    {
+        Assert(new AutoHideOption<FullscreenHideScope>(FullscreenHideScope.AnyScreen, "任意屏幕").ToString() == "任意屏幕");
+        var state = MascotPresentationPolicy.Resolve(false, false, false, false, false, false, false, true, false, true);
+        Assert(state == MascotVisualState.CampusFirewallLocked);
+        var presentation = MascotPresentationPolicy.Get(state);
+        Assert(presentation.Tone == MascotBubbleTone.Locked
+            && presentation.Automatic == "连上校园网啦，已知 VPN 也提前禁网守好啦，咕噜~"
+            && presentation.Hover == "校园网受保护 · 已提前禁止已知 VPN 联网"
+            && presentation.Poke.SequenceEqual(["校园网在线，已知 VPN 都被本鱼挡在门外啦~", "放心用校园网吧，误点 VPN 也不会漏流量，咕噜！"]));
+        Assert(MascotPresentationPolicy.ShouldAutoBubble(state, true));
+        Assert(MascotPresentationPolicy.Resolve(false, false, false, false, false, false, true, false, true, true)
+            == MascotVisualState.PreemptiveLocked);
         return Task.CompletedTask;
     }
 
@@ -490,7 +644,14 @@ internal static class Program
     {
         public readonly List<(string Ssid, bool Blocked)> Wifi = [];
         public readonly List<(Guid Id, bool Enabled)> Wired = [];
+        public readonly List<(string Name, string Path, bool Blocked)> Firewall = [];
         public Func<string, bool, LockCommandResult>? WifiHook;
+        public Func<string, bool, LockCommandResult>? FirewallHook;
+        public Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token)
+        {
+            Firewall.Add((ruleName, executablePath, blocked));
+            return Task.FromResult(FirewallHook?.Invoke(executablePath, blocked) ?? LockCommandResult.Ok);
+        }
         public Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token)
         {
             Wifi.Add((ssid, blocked));

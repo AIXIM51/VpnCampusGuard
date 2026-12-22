@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.NetworkInformation;
 using VpnCampusGuard.Contracts;
 
@@ -12,6 +13,7 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
     private readonly HashSet<Guid> _armedForLinkDown = [];
     private readonly HashSet<Guid> _keepVpnUnlockedAdapterIds = [];
     private bool _loaded, _manualUnlockSuppressed, _hidePending;
+    private bool _firewallManualUnlockSuppressed;
     private bool _scriptDirty;
 
     public static bool IsVpnTrigger(PreemptiveLockSettings settings, VpnDetectionState state) =>
@@ -20,6 +22,7 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
     public void ConfigurationChanged()
     {
         _manualUnlockSuppressed = false;
+        _firewallManualUnlockSuppressed = false;
         _hidePending = false;
     }
 
@@ -134,9 +137,48 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         }
     }
 
-    public async Task<OperationResult> UnlockAllAsync(PreemptiveLockSettings settings, VpnDetectionState vpn, CancellationToken token)
+    public async Task ReconcileFirewallAsync(AppConfig config, bool campusConnected, bool paused,
+        CancellationToken token, Func<bool>? canLock = null)
+    {
+        if (!EnsureLoaded())
+            return;
+
+        var settings = config.PreemptiveLock;
+        if (!settings.Enabled || !settings.LockVpnOutboundOnCampus || !campusConnected)
+        {
+            _firewallManualUnlockSuppressed = false;
+            await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
+            return;
+        }
+
+        var desired = VpnExecutablePathPolicy.Normalize(settings.KnownVpnExecutablePaths)
+            .ToDictionary(NetshNetworkLockExecutor.FirewallRuleName, StringComparer.Ordinal);
+        await UnlockFirewallEntriesAsync(_ledger.FirewallEntries.Where(e =>
+            _firewallManualUnlockSuppressed || !desired.ContainsKey(e.RuleName)).ToArray(), token).ConfigureAwait(false);
+
+        foreach (var (ruleName, path) in desired)
+        {
+            if (paused || _firewallManualUnlockSuppressed || !(canLock?.Invoke() ?? true))
+                break;
+            var existing = _ledger.FirewallEntries.FirstOrDefault(e => e.RuleName == ruleName);
+            if (existing is { Applied: true })
+                continue;
+            var entry = existing ?? new FirewallLockEntry(ruleName, path) { LockedAt = DateTimeOffset.Now };
+            if (!PrepareLock(_ledger with { Firewall = existing is null ? [.. _ledger.FirewallEntries, entry] : _ledger.FirewallEntries }))
+                continue;
+
+            var result = await executor.SetFirewallBlockAsync(ruleName, path, true, token).ConfigureAwait(false);
+            FinishLock(result, path,
+                _ledger with { Firewall = _ledger.FirewallEntries.Select(e => e == entry ? e with { Applied = true } : e).ToArray() },
+                _ledger with { Firewall = _ledger.FirewallEntries.Where(e => e != entry || existing is not null).ToArray() });
+        }
+    }
+
+    public async Task<OperationResult> UnlockAllAsync(PreemptiveLockSettings settings, VpnDetectionState vpn,
+        CancellationToken token, bool campusConnected = false)
     {
         _manualUnlockSuppressed = settings.Enabled && IsVpnTrigger(settings, vpn);
+        _firewallManualUnlockSuppressed = campusConnected;
         _hidePending = true;
         _armedForLinkDown.Clear();
         _keepVpnUnlockedAdapterIds.Clear();
@@ -149,7 +191,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
     {
         if (!EnsureLoaded())
             return OperationResult.Fail("无法读取网络锁定账本，请使用离线急救脚本。", store.EmergencyScriptPath);
-        var success = await UnlockEntriesAsync(_ledger.Wifi, _ledger.Wired, token).ConfigureAwait(false);
+        var success = await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
+        success &= await UnlockEntriesAsync(_ledger.Wifi, _ledger.Wired, token).ConfigureAwait(false);
         return success
             ? OperationResult.Ok("已解除全部网络锁定。")
             : OperationResult.Fail("部分网络锁定未解除，请查看日志或使用离线急救脚本。", store.EmergencyScriptPath);
@@ -173,27 +216,38 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             : OperationResult.Ok(closeVpn is null ? "网口已解锁，VPN 保持运行。" : "已清理代理并解锁网口。", closed?.Details);
     }
 
-    public PreemptiveLockStatus GetStatus(AppConfig config, VpnDetectionState vpn, bool paused)
+    public PreemptiveLockStatus GetStatus(AppConfig config, VpnDetectionState vpn, bool paused, bool campusConnected = false)
     {
         var pending = PendingLinkDown()?.Adapter;
         var (_, skipped) = SelectSsids(config);
         var settings = config.PreemptiveLock;
-        var uncertain = _ledger.Wired.Any(e => !e.Applied) || _ledger.Wifi.Any(e => !e.Applied);
+        var forward = _ledger.Wired.Length != 0 || _ledger.Wifi.Length != 0;
+        var firewall = _ledger.FirewallEntries;
+        var uncertain = forward && (_manualUnlockSuppressed || !IsVpnTrigger(settings, vpn)
+                || _ledger.Wired.Any(e => !e.Applied) || _ledger.Wifi.Any(e => !e.Applied))
+            || firewall.Length != 0 && (!campusConnected || !settings.LockVpnOutboundOnCampus
+                || _firewallManualUnlockSuppressed || firewall.Any(e => !e.Applied));
         var summary = !_loaded ? "网络锁定账本尚未读取"
             : pending is not null ? "有线网已断开并锁定网口，请确认操作"
-            : _ledger.HasEntries ? uncertain || _manualUnlockSuppressed || !settings.Enabled || !IsVpnTrigger(settings, vpn)
+            : _ledger.HasEntries ? uncertain || !settings.Enabled
                 ? "存在待确认或待恢复的网络锁定，请查看日志"
+                : forward && firewall.Length != 0
+                ? $"已锁定 {_ledger.Wifi.Length} 个 Wi-Fi、{_ledger.Wired.Length} 个有线口、{firewall.Length} 个已知 VPN"
+                : firewall.Length != 0 ? $"校园网在线 · 已禁止 {firewall.Length} 个已知 VPN 联网"
                 : $"校园网已前置锁定（{_ledger.Wifi.Length} 个 Wi-Fi、{_ledger.Wired.Length} 个有线口）"
-            : _manualUnlockSuppressed ? "已手动解除本次锁定"
+            : _manualUnlockSuppressed || _firewallManualUnlockSuppressed ? "已手动解除本次锁定"
             : !settings.Enabled ? "未启用"
             : paused ? "监控已暂停"
             : IsVpnTrigger(settings, vpn) ? "VPN 运行中（当前没有网络锁定）"
-            : "待命中（VPN 开启后自动锁定）";
+            : "待命中（按校园网和 VPN 状态自动锁定）";
         return new()
         {
-            IsEnabled = settings.Enabled, ManualUnlockSuppressed = _manualUnlockSuppressed,
+            IsEnabled = settings.Enabled, ManualUnlockSuppressed = _manualUnlockSuppressed || _firewallManualUnlockSuppressed,
             LockedSsids = Array.AsReadOnly(_ledger.Wifi.Select(e => e.Ssid).ToArray()),
             LockedWiredAdapters = Array.AsReadOnly(_ledger.Wired.Select(e => e.Adapter).ToArray()),
+            LockedFirewallRules = Array.AsReadOnly(firewall.Select(e =>
+                new LockedFirewallRuleInfo(e.RuleName, e.ExecutablePath, Path.GetFileName(e.ExecutablePath), e.LockedAt)
+                    { Applied = e.Applied }).ToArray()),
             SkippedWildcardSsids = Array.AsReadOnly(skipped), EmergencyScriptPath = store.EmergencyScriptPath,
             WiredLinkDownAdapterId = pending?.Id, WiredLinkDownAdapterName = pending?.Name,
             WiredLinkDownMessage = pending is null ? null : LinkDownMessage, SummaryText = summary
@@ -229,7 +283,7 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             _scriptDirty = true;
             RefreshScript();
             if (_ledger.HasEntries)
-                logger.Write(LogSeverity.Info, "网络锁定", "已读取上次运行的锁定账本，将按当前 VPN 状态恢复或接管。");
+                logger.Write(LogSeverity.Info, "网络锁定", "已读取上次运行的锁定账本，将按当前网络和 VPN 状态恢复或接管。");
             return true;
         }
         catch (Exception ex) when (NetworkLockLedgerStore.IsStorageError(ex))
@@ -319,6 +373,27 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         var saved = SaveLedger(_ledger with { Wired = _ledger.Wired.Where(e => e != entry).ToArray() });
         RefreshScript();
         return saved;
+    }
+
+    private async Task<bool> UnlockFirewallEntriesAsync(IEnumerable<FirewallLockEntry> entries, CancellationToken token)
+    {
+        var success = true;
+        try
+        {
+            foreach (var entry in entries)
+            {
+                var result = await executor.SetFirewallBlockAsync(entry.RuleName, entry.ExecutablePath, false, token).ConfigureAwait(false);
+                if (UnlockSucceeded(result, entry.ExecutablePath))
+                    success &= SaveLedger(_ledger with { Firewall = _ledger.FirewallEntries.Where(e => e != entry).ToArray() });
+                else
+                    success = false;
+            }
+        }
+        finally
+        {
+            success &= RefreshScript();
+        }
+        return success;
     }
 
     private bool UnlockSucceeded(LockCommandResult result, string target)

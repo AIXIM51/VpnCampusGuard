@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32;
 using VpnCampusGuard.Contracts;
 using VpnCampusGuard.Native;
@@ -15,11 +17,53 @@ internal interface INetworkLockExecutor
 {
     Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token);
     Task<LockCommandResult> SetWiredEnabledAsync(LockedWiredAdapterInfo adapter, bool enabled, CancellationToken token);
+    Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token);
 }
 
 internal sealed class NetshNetworkLockExecutor : INetworkLockExecutor
 {
     private static readonly string NetshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+    private const string FirewallRulePrefix = "VpnCampusGuard_BlockVpn_";
+
+    internal static string FirewallRuleName(string normalizedPath) => FirewallRulePrefix +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedPath.ToLowerInvariant())))[..16].ToLowerInvariant();
+
+    internal static bool IsFirewallRuleName(string? name) => name is not null
+        && name.StartsWith(FirewallRulePrefix, StringComparison.Ordinal)
+        && name.Length == FirewallRulePrefix.Length + 16
+        && name.Skip(FirewallRulePrefix.Length).All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    public async Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token)
+    {
+        if (!IsFirewallRuleName(ruleName))
+            return new(LockCommandOutcome.Failed, "防火墙规则名称无效。");
+        if (blocked)
+        {
+            var path = VpnExecutablePathPolicy.TryNormalize(executablePath);
+            if (path is null || ruleName != FirewallRuleName(path))
+                return new(LockCommandOutcome.Failed, "VPN 程序路径无效或属于受保护程序。");
+            var show = await HiddenProcess.RunAsync(NetshPath,
+                ["advfirewall", "firewall", "show", "rule", $"name={ruleName}"], 2500, token).ConfigureAwait(false);
+            if (show.Success && !FirewallRuleMissing(show.Details))
+                return LockCommandResult.Ok;
+            if (show.ExitCode is null)
+                return new(LockCommandOutcome.Unknown, show.Details);
+
+            var add = await HiddenProcess.RunAsync(NetshPath,
+                ["advfirewall", "firewall", "add", "rule", $"name={ruleName}", "dir=out", "action=block",
+                    $"program={path}", "profile=any", "enable=yes"], 2500, token).ConfigureAwait(false);
+            return add.Success ? LockCommandResult.Ok
+                : new(add.ExitCode is null ? LockCommandOutcome.Unknown : LockCommandOutcome.Failed, add.Details);
+        }
+
+        var delete = await HiddenProcess.RunAsync(NetshPath,
+            ["advfirewall", "firewall", "delete", "rule", $"name={ruleName}"], 2500, token).ConfigureAwait(false);
+        return delete.Success || delete.ExitCode.HasValue && FirewallRuleMissing(delete.Details) ? LockCommandResult.Ok
+            : new(delete.ExitCode is null ? LockCommandOutcome.Unknown : LockCommandOutcome.Failed, delete.Details);
+    }
+
+    private static bool FirewallRuleMissing(string text) =>
+        ContainsAny(text, "No rules match", "没有与指定标准相匹配的规则", "没有与指定条件匹配的规则", "找不到");
 
     public async Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token)
     {

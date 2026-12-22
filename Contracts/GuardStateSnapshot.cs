@@ -59,10 +59,16 @@ public sealed record GuardStateSnapshot
     }
 }
 
+public sealed record LockedFirewallRuleInfo(string RuleName, string ExecutablePath, string DisplayName, DateTimeOffset LockedAt)
+{
+    public bool Applied { get; init; } = true;
+}
+
 public sealed class PreemptiveLockStatus
 {
     public bool IsEnabled { get; init; } = true;
-    public bool HasActiveLocks => LockedSsids.Count > 0 || LockedWiredAdapters.Count > 0;
+    public IReadOnlyList<LockedFirewallRuleInfo> LockedFirewallRules { get; init; } = Array.Empty<LockedFirewallRuleInfo>();
+    public bool HasActiveLocks => LockedSsids.Count > 0 || LockedWiredAdapters.Count > 0 || LockedFirewallRules.Count > 0;
     public IReadOnlyList<string> LockedSsids { get; init; } = Array.Empty<string>();
     public IReadOnlyList<LockedWiredAdapterInfo> LockedWiredAdapters { get; init; } = Array.Empty<LockedWiredAdapterInfo>();
     public IReadOnlyList<string> SkippedWildcardSsids { get; init; } = Array.Empty<string>();

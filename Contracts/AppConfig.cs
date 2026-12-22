@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VpnCampusGuard.Services;
 
 namespace VpnCampusGuard.Contracts;
 
@@ -171,6 +172,9 @@ public sealed class AppConfig
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         PreemptiveLock ??= new PreemptiveLockSettings();
+        PreemptiveLock.KnownVpnExecutablePaths = VpnExecutablePathPolicy.Normalize(PreemptiveLock.KnownVpnExecutablePaths);
+        PreemptiveLock.ExcludedVpnExecutablePaths = VpnExecutablePathPolicy.Normalize(PreemptiveLock.ExcludedVpnExecutablePaths)
+            .Except(PreemptiveLock.KnownVpnExecutablePaths, StringComparer.OrdinalIgnoreCase).ToList();
         PreemptiveLock.ManagedWiredAdapters = (PreemptiveLock.ManagedWiredAdapters ?? [])
             .Where(a => a is not null && Guid.TryParse(a.Id, out var id) && id != Guid.Empty
                 && NetworkLockTarget.IsValid(a.Name))
@@ -244,6 +248,9 @@ public sealed class AutoHideAppRule
 
 public sealed class PreemptiveLockSettings
 {
+    public bool LockVpnOutboundOnCampus { get; set; } = true;
+    public List<string> KnownVpnExecutablePaths { get; set; } = new();
+    public List<string> ExcludedVpnExecutablePaths { get; set; } = new();
     public bool Enabled { get; set; } = true;
     public bool LockWifiEnabled { get; set; } = true;
     public bool LockWiredEnabled { get; set; } = true;

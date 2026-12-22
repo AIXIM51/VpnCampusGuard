@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using VpnCampusGuard.Themes;
 using VpnCampusGuard.Contracts;
+using VpnCampusGuard.Services;
 
 namespace VpnCampusGuard.ViewModels;
 
@@ -183,6 +184,80 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         get => _workingConfig.PreemptiveLock.LockOnVpnStandby;
         set { if (_workingConfig.PreemptiveLock.LockOnVpnStandby != value) { _workingConfig.PreemptiveLock.LockOnVpnStandby = value; OnPropertyChanged(); MarkEdited(); } }
+    }
+
+    public bool LockVpnOutboundOnCampus
+    {
+        get => _workingConfig.PreemptiveLock.LockVpnOutboundOnCampus;
+        set
+        {
+            if (_workingConfig.PreemptiveLock.LockVpnOutboundOnCampus == value) return;
+            _workingConfig.PreemptiveLock.LockVpnOutboundOnCampus = value;
+            OnPropertyChanged();
+            MarkEdited();
+        }
+    }
+
+    private readonly HashSet<string> _removedVpnPaths = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<KnownVpnProgramRow> KnownVpnPrograms { get; private set; } = [];
+    public bool HasNoKnownVpnPrograms => KnownVpnPrograms.Count == 0;
+
+    public IReadOnlyList<RunningProcessCandidate> GetVpnFirewallCandidates() =>
+        _coordinator.GetRunningProcessCandidates(distinguishExecutablePaths: true).Select(candidate => new RunningProcessCandidate
+        {
+            ProcessName = candidate.ProcessName, InstanceCount = candidate.InstanceCount,
+            SampleWindowTitle = candidate.SampleWindowTitle, ExecutablePath = candidate.ExecutablePath,
+            AlreadyMonitored = VpnExecutablePathPolicy.TryNormalize(candidate.ExecutablePath) is { } path
+                && _workingConfig.PreemptiveLock.KnownVpnExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase)
+        }).ToArray();
+
+    public void AddKnownVpnPrograms(IEnumerable<string?> paths)
+    {
+        int added = 0, unavailable = 0, rejected = 0;
+        var list = _workingConfig.PreemptiveLock.KnownVpnExecutablePaths;
+        foreach (var value in paths)
+        {
+            if (string.IsNullOrWhiteSpace(value)) { unavailable++; continue; }
+            if (VpnExecutablePathPolicy.TryNormalize(value) is not { } path) { rejected++; continue; }
+            if (list.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
+            _removedVpnPaths.Remove(path);
+            list.Add(path);
+            added++;
+        }
+        if (added > 0)
+        {
+            MarkEdited();
+            RefreshKnownVpnPrograms(PreemptiveLock);
+        }
+        var messages = new List<string>();
+        if (added > 0) messages.Add($"已添加 {added} 个程序，保存后生效。");
+        if (unavailable > 0) messages.Add($"有 {unavailable} 个程序暂时读不到文件位置，可以手动选择 .exe 文件。");
+        if (rejected > 0) messages.Add($"已跳过 {rejected} 个系统程序、受保护程序或无效路径。");
+        StatusMessage = messages.Count > 0 ? string.Join(" ", messages) : "所选程序已在名单中。";
+    }
+
+    public void RemoveKnownVpnProgram(string path)
+    {
+        if (_workingConfig.PreemptiveLock.KnownVpnExecutablePaths.RemoveAll(p =>
+            string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) == 0) return;
+        _removedVpnPaths.Add(path);
+        MarkEdited();
+        RefreshKnownVpnPrograms(PreemptiveLock);
+    }
+
+    private void RefreshKnownVpnPrograms(PreemptiveLockStatus status, IEnumerable<string>? learnedPaths = null)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var paths = _workingConfig.PreemptiveLock.KnownVpnExecutablePaths;
+        if (learnedPaths is not null)
+            paths.AddRange(learnedPaths.Except(_removedVpnPaths, comparer).Except(paths, comparer).ToArray());
+        var rules = status.LockedFirewallRules.ToDictionary(rule => rule.ExecutablePath, comparer);
+        var rows = paths.Select(path => new KnownVpnProgramRow(System.IO.Path.GetFileName(path), path,
+            rules.TryGetValue(path, out var rule) ? rule.Applied ? "已封锁" : "待确认" : "—")).ToArray();
+        if (KnownVpnPrograms.SequenceEqual(rows)) return;
+        KnownVpnPrograms = rows;
+        OnPropertyChanged(nameof(KnownVpnPrograms));
+        OnPropertyChanged(nameof(HasNoKnownVpnPrograms));
     }
 
     private void MarkEdited()
@@ -697,7 +772,8 @@ public sealed class MainWindowViewModel : ObservableObject
     }
 
     // === 日志过滤 ===
-    public IReadOnlyList<string> LogFilterOptions { get; } = new[] { "全部", "Info", "Warning", "Action", "Error" };
+    public IReadOnlyList<AutoHideOption<string>> LogFilterOptions { get; } =
+        [new("全部", "全部"), new("Info", "信息"), new("Warning", "警告"), new("Action", "操作"), new("Error", "错误")];
 
     public string LogFilterSeverity
     {
@@ -789,6 +865,7 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSkippedWildcardSsids));
         OnPropertyChanged(nameof(SkippedWildcardSsidsText));
         OnPropertyChanged(nameof(PhysicalWiredAdapters));
+        RefreshKnownVpnPrograms(snapshot.PreemptiveLock, _coordinator.CurrentConfig.PreemptiveLock.KnownVpnExecutablePaths);
 
         ReplaceCollection(ActivePhysicalAdapters, snapshot.SpecialNetwork.ActivePhysicalAdapters);
         ReplaceCollection(ActiveVpnAdapters, snapshot.Vpn.ActiveVpnAdapters);
@@ -1224,11 +1301,14 @@ public sealed class MainWindowViewModel : ObservableObject
             draft.AutoHide.ExcludedFullscreenProcesses = SplitFullscreenExclusions().ToList();
             draft.AutoHideOnFullscreen = draft.AutoHide.HideOnFullscreenOrGame;
             draft.Normalize();
-            return _coordinator.UpdateConfigAsync(draft);
+            return _coordinator.UpdateConfigAsync(draft, removedVpnPaths: _removedVpnPaths.ToArray());
         });
         if (result.Success)
         {
             _savedRevision = revision;
+            if (revision == _draftRevision)
+                _removedVpnPaths.Clear();
+            RefreshKnownVpnPrograms(PreemptiveLock, _coordinator.CurrentConfig.PreemptiveLock.KnownVpnExecutablePaths);
             _savedConflictMode = _coordinator.CurrentConfig.ConflictMode;
             OnPropertyChanged(nameof(HasPendingChanges));
         }
@@ -1439,7 +1519,12 @@ public sealed class SpecialNetworkRuleEditor : ObservableObject
     };
 }
 
-public sealed record AutoHideOption<T>(T Value, string Label);
+public sealed record AutoHideOption<T>(T Value, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record KnownVpnProgramRow(string Name, string Path, string Status);
 
 public sealed class AutoHideAppRuleEditor : ObservableObject
 {

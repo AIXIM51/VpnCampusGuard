@@ -88,7 +88,7 @@ public sealed class TrayIconManager : IDisposable
         _miMascotBubbleEnabled = new WinForms.ToolStripMenuItem("桌宠气泡提示");
         _miMascotBubbleEnabled.Click += (_, _) => ToggleMascotBubbleRequested?.Invoke(!_miMascotBubbleEnabled.Checked);
 
-        var miModeRoot = new WinForms.ToolStripMenuItem("冲突处置模式");
+        var miModeRoot = new WinForms.ToolStripMenuItem("事后兜底策略");
         _miModeAutoClose = new WinForms.ToolStripMenuItem("自动关闭 VPN 并清理代理");
         _miModeAutoClose.Click += (_, _) => ConflictModeChangeRequested?.Invoke(ConflictActionMode.AutoCloseVpnAndClearProxy);
         _miModeAlertOnly = new WinForms.ToolStripMenuItem("仅置顶强提醒");
@@ -184,7 +184,7 @@ public sealed class TrayIconManager : IDisposable
         _miResume.Enabled = snapshot.IsPaused;
         _miAutoStart.Checked = snapshot.AutoStartScheduledTaskEnabled;
         _miEmergencyUnlockNetwork.Text = snapshot.PreemptiveLock.HasActiveLocks
-            ? $"急救：解除全部网络锁定（{snapshot.PreemptiveLock.LockedSsids.Count + snapshot.PreemptiveLock.LockedWiredAdapters.Count}）"
+            ? $"急救：解除全部网络锁定（{snapshot.PreemptiveLock.LockedSsids.Count + snapshot.PreemptiveLock.LockedWiredAdapters.Count + snapshot.PreemptiveLock.LockedFirewallRules.Count}）"
             : "急救：一键解除全部网络锁定";
         _miEmergencyUnlockNetwork.Enabled = true;
 
@@ -261,7 +261,10 @@ public sealed class TrayIconManager : IDisposable
                     ? "免打扰隐藏中"
                     : $"免打扰隐藏中 · {snapshot.AutoHideMatchedApp}";
             else if (snapshot.PreemptiveLock.HasActiveLocks && !snapshot.IsPaused && snapshot.OverallStatus == GuardOverallStatus.Safe)
-                statusLine = "校园网已前置锁定";
+                statusLine = snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0
+                    ? "校园网已前置锁定"
+                    : snapshot.SpecialNetwork.IsConnected && snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied)
+                        ? "校园网在线 · 已禁 VPN 联网" : "VPN 联网限制待确认或恢复";
         }
 
         var text = $"互斥卫士 | {statusLine}\n{netShort} | {vpnShort}";

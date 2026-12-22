@@ -1,17 +1,24 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using VpnCampusGuard.Contracts;
 
 namespace VpnCampusGuard.Services;
 
 internal sealed record WifiLockEntry(string Ssid, bool Applied = false);
 internal sealed record WiredLockEntry(LockedWiredAdapterInfo Adapter, bool Applied = false);
+internal sealed record FirewallLockEntry(string RuleName, string ExecutablePath, bool Applied = false)
+{
+    public DateTimeOffset LockedAt { get; init; }
+}
 
-internal sealed record NetworkLockLedger(WifiLockEntry[] Wifi, WiredLockEntry[] Wired)
+internal sealed record NetworkLockLedger(WifiLockEntry[] Wifi, WiredLockEntry[] Wired, FirewallLockEntry[]? Firewall = null)
 {
     public static NetworkLockLedger Empty { get; } = new([], []);
-    public bool HasEntries => Wifi.Length != 0 || Wired.Length != 0;
+    [JsonIgnore]
+    public FirewallLockEntry[] FirewallEntries => Firewall ?? [];
+    public bool HasEntries => Wifi.Length != 0 || Wired.Length != 0 || FirewallEntries.Length != 0;
 }
 
 internal sealed class NetworkLockLedgerStore(AppPaths paths)
@@ -29,7 +36,11 @@ internal sealed class NetworkLockLedgerStore(AppPaths paths)
                 || ledger.Wired.Any(e => e?.Adapter is not { } a || !Guid.TryParse(a.Id, out var id) || id == Guid.Empty
                     || !NetworkLockTarget.IsValid(a.Name) || !Enum.IsDefined(a.Reason))
                 || ledger.Wifi.DistinctBy(e => e.Ssid, StringComparer.Ordinal).Count() != ledger.Wifi.Length
-                || ledger.Wired.DistinctBy(e => Guid.Parse(e.Adapter.Id)).Count() != ledger.Wired.Length)
+                || ledger.Wired.DistinctBy(e => Guid.Parse(e.Adapter.Id)).Count() != ledger.Wired.Length
+                || ledger.FirewallEntries.Any(e => e is null || !NetshNetworkLockExecutor.IsFirewallRuleName(e.RuleName)
+                    || VpnExecutablePathPolicy.TryNormalize(e.ExecutablePath) is not { } path
+                    || e.RuleName != NetshNetworkLockExecutor.FirewallRuleName(path))
+                || ledger.FirewallEntries.DistinctBy(e => e.RuleName, StringComparer.OrdinalIgnoreCase).Count() != ledger.FirewallEntries.Length)
                 throw new JsonException("网络锁定账本格式无效，已保留原文件和急救脚本。");
             return ledger;
         }
@@ -83,6 +94,8 @@ internal sealed class NetworkLockLedgerStore(AppPaths paths)
                 AppendCommand("interface set interface name=", entry.Adapter.Name, " admin=enabled", entry.Adapter.Id);
             foreach (var entry in ledger.Wifi)
                 AppendCommand("wlan delete filter permission=block ssid=", entry.Ssid, " networktype=infrastructure");
+            foreach (var entry in ledger.FirewallEntries)
+                AppendCommand("advfirewall firewall delete rule name=", entry.RuleName, "");
             lines.Add("if \"%VCG_FAILED%\"==\"1\" (");
             lines.Add("  echo 有命令未成功，请查看上方结果。若目标已解除，可忽略对应提示。");
             lines.Add("  pause");

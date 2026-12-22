@@ -1,7 +1,7 @@
 # VPN 与专门网络互斥卫士（VpnCampusGuard）
 
 ![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
-![Version](https://img.shields.io/badge/Version-v1.0.0-2563EB)
+![Version](https://img.shields.io/badge/Version-v1.1.0-2563EB)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
 ![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
 ![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
@@ -22,9 +22,12 @@
 - **右下角常驻迷你状态悬浮窗**：跟随主题的半透明圆角卡片，注入 `WS_EX_TOOLWINDOW` 隐藏于 `Alt+Tab`，支持高 DPI 自适应贴靠与越界自动归位、左键拖拽记忆坐标、鼠标点击穿透锁定（`WS_EX_TRANSPARENT`）、冲突红框闪烁告警及快捷处置按钮。
 - **游戏 / 全屏与自定义软件自动屏蔽（免打扰）**：与桌宠模式统一管控，兼容并平滑迁移旧 `AutoHideOnFullscreen` 配置。融合前台全屏矩形检测与 `SHQueryUserNotificationState`（覆盖 D3D/Vulkan 独占全屏游戏、无边框全屏、视频全屏与演示模式），结合 UI 线程 `SetWinEventHook` 前台切窗轻量监听快速响应；支持多屏范围（任意屏幕 / 仅悬浮窗所在屏幕）、自定义隐藏软件名单（逐条可选「运行即隐藏」或「仅前台隐藏」，支持 `*`/`?` 通配符与从运行中软件勾选添加）及全屏排除白名单；隐藏期间同步隐藏悬浮窗/桌宠/气泡/详情卡片并彻底停止动画与轮换定时器（零渲染开销）；默认在需人工处理的严重冲突或拔线锁口时突破屏蔽提醒，也可开启「免打扰期间彻底静默」完全不弹窗不响铃，并在托盘提示与主面板总览实时展示免打扰隐藏原因。
 - **迷你桌宠模式（大肥鱼）**：默认关闭，可在主面板、悬浮窗右键菜单或托盘右键菜单即时切换。开启后显示无边框透明 104×104 DIP 大肥鱼，从 6 张纯透明 GIF 动作池中无相邻重复轮换（`guard_escalated`、`guard_conflict`、`guard_handling`、`guard_standby`、`guard_campus`、`guard_idle`），并自动跳过黑屏/空帧/全屏闪帧选取清晰代表帧。平静态切态播 2 轮后静帧，随后每隔 30～55 秒随机唤醒自动轮换至另一动作播 1～2 轮；单击戳一戳触发弹性微跳、随机切换下一动作并弹出萌系大肥鱼台词；告警态持续循环提醒；隐藏或全屏避让时彻底停表零后台消耗。人物气泡支持深/浅双主题 4 档语义色圆点与柔和描边、最多 2 行自适应折行、贴顶时尖角自动上下翻转且左右贴边自动钳制；关闭日常气泡开关仅屏蔽平静态自动冒泡，紧急冲突/熔断/拔线锁口/自动处置提醒仍保底提示。双击打开主面板，支持手动或告警自动展开旁边的 326 DIP 详情卡片。
-- **系统托盘模块**：GDI+ 代码自绘多色盾牌状态图标，提供主面板入口、深浅主题切换、浮窗显隐/穿透切换、冲突处置策略切换、暂停 10/30/60 分钟与恢复、代理急救清理、免 UAC 计划任务自启及退出。
-- **事前零暴露网络锁定（主防线，默认启用）**：VPN 开启期间提前通过 `netsh wlan` 过滤精确校园网 SSID（自动跳过 `*`/`?` 通配符并提示）、事前禁用非活跃受管控物理有线网卡，并在有线联网跑 VPN 时启用「拔线即锁口」防热插拔误接校园网（弹窗提供「关闭 VPN 并解锁网口」/「保持 VPN 并解锁网口」一键处置）；内置四重防永久锁网保险：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`、VPN 关闭/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
-- **事后兜底与多维度识别（防自激隔离）**：仅基于真实活动物理网卡匹配 Wi-Fi SSID / 配置文件、IPv4 CIDR 网段、默认网关、DNS 后缀与直连内网探测（绕过系统代理且兼容门户 3xx 响应），严格隔离 TUN / VMware / Hyper-V / WSL / Docker 等虚拟网卡。
+- **系统托盘模块**：GDI+ 代码自绘多色盾牌状态图标，提供主面板入口、深浅主题切换、浮窗显隐/穿透切换、事后兜底策略切换、暂停 10/30/60 分钟与恢复、代理急救清理、一键解除全部网络锁定、免 UAC 计划任务自启及退出。
+- **双向事前零暴露网络锁定（主防线，默认启用）**：
+  - **防开 VPN 时误连校园网**：VPN 开启期间提前通过 `netsh wlan` 过滤精确校园网 SSID（自动跳过 `*`/`?` 通配符并提示）、事前禁用非活跃受管控物理有线网卡，并在有线联网跑 VPN 时启用「拔线即锁口」防热插拔误接校园网（弹窗提供「关闭 VPN 并解锁网口」/「保持 VPN 并解锁网口」一键处置）；
+  - **防连校园网时误开 VPN**：校园网在线期间自动通过 Windows 防火墙出站规则（WFP 内核层）提前封锁已记住的已知 VPN 程序联网（离开校园网自动删规则），支持后台静默学习与主界面手动勾选/添加 `.exe` 路径，并严格拒绝系统关键进程与本软件自身路径；
+  - **四重防永久锁网保险**：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`（覆盖 Wi-Fi、有线网口与防火墙规则）、离开触发态/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
+- **事后兜底处置与多维度识别（最后防线，防自激隔离）**：仅当校园网与 VPN 仍同时生效（未被事前锁定拦住）时触发；仅基于真实活动物理网卡匹配 Wi-Fi SSID / 配置文件、IPv4 CIDR 网段、默认网关、DNS 后缀与直连内网探测（绕过系统代理且兼容门户 3xx 响应），严格隔离 TUN / VMware / Hyper-V / WSL / Docker 等虚拟网卡。
 - **VPN / 代理三维检测与安全处置**：综合监测系统代理（WinINet + PAC）、活动 VPN 虚拟网卡与进程名单；支持“实际接管流量才算开启”与“进程启动即算开启”双口径；自动关闭时先置 `ProxyEnable=0` 并通过 `wininet.dll` `InternetSetOption(39/37)` 刷新浏览器代理，再精准结束命中进程树；内置 15 秒 3 次复活熔断与不可消除虚拟网卡升级强告警机制。
 
 ## 版本号命名与发布规则
@@ -58,6 +61,7 @@
 
 | 版本号 | 发布日期 | 变更摘要 |
 | --- | --- | --- |
+| `v1.1.0` | 2026-12-22 | **新增**：双向事前零暴露防护——连校园网时自动通过 Windows 防火墙出站规则提前封锁已知 VPN 联网，支持自动静默学习与手动勾选/添加 `.exe` 路径（严格保护系统关键进程与本软件自身），完整纳入写前账本、三场景自动解锁、三端一键急救与离线急救脚本，并同步新增桌宠反向防护气泡台词。<br>**优化**：主面板、系统托盘与新手引导统一改名为「事后兜底处置 / 事后兜底策略」，清晰区分事前主力拦截与事后兜底边界。<br>**修复**：彻底修复「多屏范围」及同页下拉框收起态显示原始记录文本的 Bug，并补齐下拉框禁用态视觉反馈。 |
 | `v1.0.0` | 2026-12-22 | **首个正式基线版本**：包含专门网络/VPN 互斥检测与事前零暴露网络锁定（Wi-Fi + 有线 + 四重防锁死保险）、Linear 深浅双主题 GUI、5 步大白话新手引导、无边框透明「大肥鱼」桌宠（6 图轮换 + 人物气泡）、游戏/全屏与自定义软件自动屏蔽免打扰、免 UAC 计划任务自启动、合规进程保活与用户目录数据存储；确立 SemVer 2.0 统一版本管理与标题栏动态版本号展示 |
 
 ## 构建与运行
@@ -109,16 +113,17 @@ VpnCampusGuard/
 │   ├── CrashLogger.cs
 │   ├── GuardLogger.cs
 │   ├── HiddenProcess.cs
-│   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤与有线网口启停执行器（含 GUID 注册表校验）
+│   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤、有线网口启停与防火墙出站封锁执行器
 │   ├── NetworkLockLedgerStore.cs              # 写前原子锁定账本与 UTF-8 无 BOM 离线急救脚本生成
-│   ├── PreemptiveNetworkLockService.cs        # 事前零暴露网络锁定状态机（Wi-Fi/有线场景A/拔线场景B/四重保险）
+│   ├── PreemptiveNetworkLockService.cs        # 双向事前零暴露网络锁定状态机（Wi-Fi/有线/防火墙出站/四重保险）
 │   ├── ProcessTerminator.cs
 │   ├── ProcessWatchdogService.cs
 │   ├── RegistryProxyMonitor.cs
 │   ├── SpecialNetworkDetector.cs
 │   ├── SystemProxyService.cs
 │   ├── TextPattern.cs
-│   └── VpnDetector.cs
+│   ├── VpnDetector.cs
+│   └── VpnExecutablePathPolicy.cs             # 已知 VPN 程序路径规范化与系统关键进程保护校验
 ├── Core/                                      # 守护状态机与并发防抖协调器
 │   └── GuardCoordinator.cs
 ├── Themes/                                    # WPF 双主题与共用控件
