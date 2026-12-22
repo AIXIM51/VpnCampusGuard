@@ -95,6 +95,9 @@ public sealed class MainWindowViewModel : ObservableObject
         AddSpecialRuleCommand = new RelayCommand(AddSpecialRule);
         DeleteSpecialRuleCommand = new RelayCommand(DeleteSelectedSpecialRule, () => SelectedSpecialRule is not null);
         SaveAllConfigCommand = new AsyncRelayCommand(SaveConfigAsync);
+        CheckForUpdatesCommand = new AsyncRelayCommand(
+            () => CheckForUpdatesRequested?.Invoke() ?? Task.CompletedTask, () => !IsCheckingForUpdates);
+        ShowUpdateCommand = new RelayCommand(() => ShowUpdateRequested?.Invoke());
         AddManualProcessRuleCommand = new RelayCommand(AddManualProcessRule);
         RemoveProcessRuleCommand = new RelayCommand(obj =>
         {
@@ -159,6 +162,90 @@ public sealed class MainWindowViewModel : ObservableObject
     private long _draftRevision;
     private long _savedRevision;
     public string AppVersionDisplay => AppVersionInfo.DisplayVersion;
+
+    public AsyncRelayCommand CheckForUpdatesCommand { get; }
+    public RelayCommand ShowUpdateCommand { get; }
+    internal event Func<Task>? CheckForUpdatesRequested;
+    internal event Action? ShowUpdateRequested;
+
+    private bool _isCheckingForUpdates;
+    public bool IsCheckingForUpdates
+    {
+        get => _isCheckingForUpdates;
+        internal set
+        {
+            if (!SetProperty(ref _isCheckingForUpdates, value)) return;
+            OnPropertyChanged(nameof(CheckForUpdatesButtonText));
+            CheckForUpdatesCommand.RaiseCanExecuteChanged();
+        }
+    }
+    public string CheckForUpdatesButtonText => IsCheckingForUpdates ? "正在检查…" : "立即检查更新";
+
+    private string _updateStatusText = "还没有检查过更新。";
+    public string UpdateStatusText { get => _updateStatusText; internal set => SetProperty(ref _updateStatusText, value); }
+
+    private string? _availableUpdateVersion;
+    public string? AvailableUpdateVersion
+    {
+        get => _availableUpdateVersion;
+        internal set
+        {
+            if (!SetProperty(ref _availableUpdateVersion, value)) return;
+            OnPropertyChanged(nameof(HasAvailableUpdate));
+            OnPropertyChanged(nameof(ShowUpdateButtonText));
+        }
+    }
+    public bool HasAvailableUpdate => AvailableUpdateVersion is not null;
+    public string ShowUpdateButtonText => $"查看新版本 {AvailableUpdateVersion}";
+
+    public bool UpdateAutoCheckOnStartup
+    {
+        get => _workingConfig.Update.AutoCheckOnStartup;
+        set => SetUpdateDraft(UpdateAutoCheckOnStartup, value, v => _workingConfig.Update.AutoCheckOnStartup = v);
+    }
+    public bool UpdateIncludePrerelease
+    {
+        get => _workingConfig.Update.IncludePrerelease;
+        set => SetUpdateDraft(UpdateIncludePrerelease, value, v => _workingConfig.Update.IncludePrerelease = v);
+    }
+    public UpdateDownloadRouteMode UpdateDownloadRouteMode
+    {
+        get => _workingConfig.Update.DownloadRouteMode;
+        set => SetUpdateDraft(UpdateDownloadRouteMode, value, v => _workingConfig.Update.DownloadRouteMode = v);
+    }
+    public string UpdateCustomMirrorPrefix
+    {
+        get => _workingConfig.Update.CustomMirrorPrefix;
+        set => SetUpdateDraft(UpdateCustomMirrorPrefix, value, v => _workingConfig.Update.CustomMirrorPrefix = v);
+    }
+    public IReadOnlyList<AutoHideOption<UpdateDownloadRouteMode>> UpdateDownloadRouteOptions { get; } =
+    [
+        new(Contracts.UpdateDownloadRouteMode.AutoMirrorFallback, "自动选最快（内置国内加速，推荐）"),
+        new(Contracts.UpdateDownloadRouteMode.DomesticMirrorFirst, "优先使用内置国内镜像"),
+        new(Contracts.UpdateDownloadRouteMode.OfficialOnly, "仅直连 GitHub 官方")
+    ];
+
+    private void SetUpdateDraft<T>(T current, T value, Action<T> assign,
+        [System.Runtime.CompilerServices.CallerMemberName] string? property = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(current, value)) return;
+        assign(value);
+        OnPropertyChanged(property);
+        MarkEdited();
+    }
+
+    internal bool TryGetUpdateSettings(out UpdateSettings settings, out string? error)
+    {
+        var valid = GitHubMirrorCatalog.TryNormalizeCustomMirrorPrefix(UpdateCustomMirrorPrefix, out var prefix, out error);
+        settings = new UpdateSettings
+        {
+            AutoCheckOnStartup = UpdateAutoCheckOnStartup,
+            IncludePrerelease = UpdateIncludePrerelease,
+            DownloadRouteMode = UpdateDownloadRouteMode,
+            CustomMirrorPrefix = prefix
+        };
+        return valid;
+    }
     public bool HasPendingChanges => _draftRevision != _savedRevision || _workingConfig.ConflictMode != _savedConflictMode;
 
     public AsyncRelayCommand UnlockAllNetworkLocksCommand { get; }
@@ -1284,8 +1371,15 @@ public sealed class MainWindowViewModel : ObservableObject
         var result = await WriteAsync(() =>
         {
             revision = _draftRevision;
+            if (!TryGetUpdateSettings(out var update, out var error))
+            {
+                UpdateStatusText = error!;
+                return Task.FromResult(OperationResult.Fail(error!));
+            }
             var latest = _coordinator.CurrentConfig;
             var draft = _workingConfig.Clone();
+            update.SkippedVersion = latest.Update.SkippedVersion;
+            draft.Update = update;
             draft.ThemeMode = latest.ThemeMode;
             draft.AutoStartEnabled = latest.AutoStartEnabled;
             draft.HasCompletedOnboarding = latest.HasCompletedOnboarding;

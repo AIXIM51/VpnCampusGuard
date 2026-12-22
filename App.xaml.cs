@@ -3,6 +3,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using System.Diagnostics;
+using System.IO;
 using VpnCampusGuard.Themes;
 using VpnCampusGuard.Contracts;
 using VpnCampusGuard.Core;
@@ -54,6 +55,15 @@ public partial class App : WpfApplication
     private MainWindowViewModel? _mainViewModel;
     private MainWindow? _mainWindow;
     private OnboardingWindow? _onboardingWindow;
+    private UpdateService? _updateService;
+    private UpdateDialogWindow? _updateWindow;
+    private UpdateReleaseInfo? _availableUpdate;
+    private UpdateSettings? _availableUpdateSettings;
+    private bool _startMinimized;
+    private readonly CancellationTokenSource _updateShutdown = new();
+    private CancellationTokenSource? _updateCheck;
+    private bool _updateCheckIsManual;
+    private Task _updateCleanup = Task.CompletedTask;
     private bool _completingOnboarding;
     private bool _isShuttingDown;
 
@@ -87,6 +97,7 @@ public partial class App : WpfApplication
             || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)
             || a.Equals("/minimized", StringComparison.OrdinalIgnoreCase)
             || a.Equals("--recovered", StringComparison.OrdinalIgnoreCase));
+        _startMinimized = startMinimized;
 
         _singleInstanceMutex = new Mutex(false, ProcessWatchdogService.SingleInstanceMutexName);
         _ownsSingleInstance = ProcessWatchdogService.TryAcquire(_singleInstanceMutex);
@@ -130,6 +141,7 @@ public partial class App : WpfApplication
             _mainWindow = new MainWindow(_mainViewModel);
 
             _trayIconManager = new TrayIconManager();
+            _updateService = new UpdateService(store.Paths, logger: logger);
             WireEvents();
             StartAutoHideWatcher();
 
@@ -148,6 +160,10 @@ public partial class App : WpfApplication
             {
                 _mainWindow.ShowAndActivate();
             }
+            var currentExe = Environment.ProcessPath;
+            _updateCleanup = Task.Run(() => UpdateInstaller.CleanupStaleArtifacts(store.Paths, currentExe));
+            if (initialConfig.Update.AutoCheckOnStartup)
+                _ = CheckForUpdatesAfterStartupAsync();
         }
         catch (Exception ex)
         {
@@ -187,6 +203,7 @@ public partial class App : WpfApplication
         _watchdog?.SignalGracefulExit();
         _watchdogSessionEnding?.Cancel();
         _isShuttingDown = true;
+        _updateShutdown.Cancel();
         StopAutoHideWatcher();
         try { _coordinator?.StopAsync().Wait(TimeSpan.FromSeconds(3)); }
         catch { }
@@ -293,6 +310,13 @@ public partial class App : WpfApplication
         _floatingWindow.HideRequested += () => _ = UpdatePreferenceAsync(cfg => cfg.FloatingWindow.IsVisible = false);
 
         _trayIconManager.OpenMainWindowRequested += () => _mainWindow.ShowAndActivate();
+        _mainViewModel.CheckForUpdatesRequested += () => CheckForUpdatesAsync(isManual: true);
+        _mainViewModel.ShowUpdateRequested += () => ShowAvailableUpdate(useCurrentPreferences: true);
+        _trayIconManager.CheckForUpdatesRequested += () =>
+        {
+            if (_availableUpdate is not null) ShowAvailableUpdate(useCurrentPreferences: true, fromTray: true);
+            else _ = CheckForUpdatesAsync(isManual: true, fromTray: true);
+        };
         _mainViewModel.OpenOnboardingRequested += () => OpenOnboarding(resetToFirst: true);
         _trayIconManager.OpenOnboardingRequested += () => OpenOnboarding(resetToFirst: true);
         _trayIconManager.ToggleFloatingWindowRequested += () => _ = UpdatePreferenceAsync(cfg =>
@@ -310,6 +334,196 @@ public partial class App : WpfApplication
         _trayIconManager.EmergencyUnlockNetworkRequested += () => _ = HandleEmergencyUnlockNetworkAsync();
         _trayIconManager.AutoStartToggleRequested += enabled => _ = HandleAutoStartToggleAsync(enabled);
         _trayIconManager.ExitRequested += () => _ = ShutdownGracefullyAsync();
+    }
+
+    private async Task CheckForUpdatesAfterStartupAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), _updateShutdown.Token);
+            if (_coordinator?.CurrentConfig.Update.AutoCheckOnStartup == true && _availableUpdate is null)
+                await CheckForUpdatesAsync(isManual: false);
+        }
+        catch (OperationCanceledException) when (_updateShutdown.IsCancellationRequested) { }
+    }
+
+    private async Task CheckForUpdatesAsync(bool isManual, bool fromTray = false)
+    {
+        if (_isShuttingDown || _coordinator is not { } coordinator || _updateService is not { } service
+            || _mainViewModel is not { } main)
+            return;
+        if (isManual && _updateWindow is not null)
+        {
+            _updateWindow.ShowAtCenter(_mainWindow);
+            return;
+        }
+        if (_updateCheck is not null && (!isManual || _updateCheckIsManual))
+            return;
+
+        UpdateSettings settings = coordinator.CurrentConfig.Update;
+        if (isManual && !main.TryGetUpdateSettings(out settings, out var error))
+        {
+            main.UpdateStatusText = error!;
+            if (fromTray) _trayIconManager?.ShowBalloon("无法检查更新", error!, WinForms.ToolTipIcon.Warning);
+            return;
+        }
+
+        _updateCheck?.Cancel();
+        using var check = CancellationTokenSource.CreateLinkedTokenSource(_updateShutdown.Token);
+        _updateCheck = check;
+        _updateCheckIsManual = isManual;
+        main.IsCheckingForUpdates = isManual;
+        if (isManual) main.UpdateStatusText = "正在检查新版本…";
+        try
+        {
+            var result = await service.CheckForUpdateAsync(settings, isManual, check.Token);
+            if (check.IsCancellationRequested)
+                return;
+            if (result.Release is { } release)
+            {
+                // 静默检查可能在用户保存“跳过此版本”之前已经发出。
+                var latest = coordinator.CurrentConfig.Update;
+                if (!isManual && (!latest.AutoCheckOnStartup || release.IsPrerelease && !latest.IncludePrerelease
+                    || latest.SkippedVersion is not null && string.Equals(AppVersionInfo.NormalizeVersion(latest.SkippedVersion),
+                        AppVersionInfo.NormalizeVersion(release.TagName), StringComparison.OrdinalIgnoreCase)))
+                    return;
+                SetAvailableUpdate(release, settings);
+                if (isManual || (!_startMinimized && _onboardingWindow?.IsVisible != true
+                    && !coordinator.CurrentSnapshot.IsAutoHiddenByApp))
+                    ShowAvailableUpdate();
+            }
+            else if (result.Status == UpdateCheckStatus.UpToDate)
+                SetAvailableUpdate(null, null);
+
+            if (isManual || result.Status is UpdateCheckStatus.Available or UpdateCheckStatus.UpToDate)
+                main.UpdateStatusText = result.Message;
+
+            if (fromTray && result.Status != UpdateCheckStatus.Available)
+                _trayIconManager?.ShowBalloon("软件更新", result.Message,
+                    result.Status == UpdateCheckStatus.Failed ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.Info);
+        }
+        catch (OperationCanceledException) when (check.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (check.IsCancellationRequested)
+                return;
+            _logs.Value.Logger.Write(LogSeverity.Warning, "软件更新", "检查更新未完成。", ex.Message);
+            if (isManual)
+            {
+                main.UpdateStatusText = "检查更新没能完成，请稍后再试。";
+                if (fromTray) _trayIconManager?.ShowBalloon("软件更新", main.UpdateStatusText, WinForms.ToolTipIcon.Warning);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_updateCheck, check))
+            {
+                _updateCheck = null;
+                main.IsCheckingForUpdates = false;
+            }
+        }
+    }
+
+    private void SetAvailableUpdate(UpdateReleaseInfo? release, UpdateSettings? settings)
+    {
+        _availableUpdate = release;
+        _availableUpdateSettings = settings;
+        if (_mainViewModel is not null) _mainViewModel.AvailableUpdateVersion = release?.VersionDisplay;
+        _trayIconManager?.SetAvailableUpdate(release?.VersionDisplay);
+    }
+
+    private void ShowAvailableUpdate(bool useCurrentPreferences = false, bool fromTray = false)
+    {
+        if (_isShuttingDown || _availableUpdate is not { } release || _availableUpdateSettings is not { } settings
+            || _updateService is not { } service || _mainViewModel is not { } main)
+            return;
+        if (_updateWindow is null)
+        {
+            if (useCurrentPreferences && !main.TryGetUpdateSettings(out settings, out var error))
+            {
+                main.UpdateStatusText = error!;
+                if (fromTray) _trayIconManager?.ShowBalloon("无法下载更新", error!, WinForms.ToolTipIcon.Warning);
+                return;
+            }
+            if (useCurrentPreferences && release.IsPrerelease && !settings.IncludePrerelease)
+            {
+                SetAvailableUpdate(null, null);
+                _ = CheckForUpdatesAsync(isManual: true, fromTray);
+                return;
+            }
+            var viewModel = new UpdateDialogViewModel(release, service, settings, ApplyDownloadedUpdateAsync, async () =>
+            {
+                var result = await main.UpdatePreferenceAsync(config => config.Update.SkippedVersion = release.TagName);
+                if (result.Success && _availableUpdate?.TagName == release.TagName)
+                {
+                    SetAvailableUpdate(null, null);
+                    main.UpdateStatusText = $"已跳过 {release.VersionDisplay}。还可以手动检查更新。";
+                }
+                return result;
+            }, _updateCleanup, _updateShutdown.Token);
+            _updateWindow = new UpdateDialogWindow(viewModel);
+            _updateWindow.Closed += (_, _) => _updateWindow = null;
+        }
+        _updateWindow.ShowAtCenter(_mainWindow);
+    }
+
+    private async Task<OperationResult> ApplyDownloadedUpdateAsync(string readyPackagePath, string sha256, AppDistributionKind kind)
+    {
+        if (_isShuttingDown)
+            return OperationResult.Fail("程序正在退出。");
+
+        var target = Environment.ProcessPath;
+        var preconditions = UpdateInstaller.CheckInstallPreconditions(target, kind);
+        if (!preconditions.Success)
+            return preconditions;
+
+        Process? installer = null;
+        try
+        {
+            var start = UpdateInstaller.Prepare(_logs.Value.Store.Paths, target!, readyPackagePath, sha256, kind);
+            installer = Process.Start(start) ?? throw new InvalidOperationException("Cannot start update helper.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_updateShutdown.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            if (await installer.StandardOutput.ReadLineAsync(timeout.Token) != "READY")
+                throw new InvalidOperationException("Update helper did not initialize.");
+        }
+        catch (Exception ex)
+        {
+            try { installer?.StandardInput.Close(); }
+            catch (IOException) { }
+            installer?.Dispose();
+            _logs.Value.Logger.Write(LogSeverity.Warning, "软件更新", "无法启动更新安装器。", ex.Message);
+            return OperationResult.Fail("没能启动更新程序。可以再试一次，或点击「在浏览器打开」。");
+        }
+
+        using (installer)
+        {
+            try
+            {
+                _isShuttingDown = true;
+                _updateShutdown.Cancel();
+                StopAutoHideWatcher();
+                if (_watchdog is not null) await _watchdog.StopAndWaitAsync(TimeSpan.FromSeconds(2));
+                await StopComponentsAsync();
+                ReleaseSingleInstance();
+                await installer.StandardInput.WriteLineAsync("APPLY");
+                await installer.StandardInput.FlushAsync();
+            }
+            catch (Exception ex)
+            {
+                _logs.Value.Logger.Write(LogSeverity.Error, "软件更新", "未能正常退出并提交更新。", ex.Message);
+                WpfMessageBox.Show("这次没能完成更新。请重新打开软件后再试。", "软件更新",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                try { installer.StandardInput.Close(); }
+                catch (IOException) { }
+                CloseMainComponents();
+                Shutdown(0);
+            }
+        }
+        return OperationResult.Ok("正在重启并更新。");
     }
 
     private void OpenOnboarding(bool resetToFirst)
@@ -536,27 +750,40 @@ public partial class App : WpfApplication
             return;
         }
         _isShuttingDown = true;
+        _updateShutdown.Cancel();
         StopAutoHideWatcher();
 
         try
         {
-            if (_mainViewModel is not null) await _mainViewModel.FinishWritesAsync();
-            _onboardingWindow?.ForceClose();
-            _onboardingWindow = null;
-            if (_coordinator is not null)
-            {
-                _coordinator.StateChanged -= OnCoordinatorStateChanged;
-                _coordinator.LogAdded -= OnCoordinatorLogAdded;
-                await _coordinator.StopAsync();
-                _coordinator.Dispose();
-                _coordinator = null;
-            }
+            await StopComponentsAsync();
         }
         catch
         {
             // 退出阶段容错，确保进程彻底结束
         }
 
+        CloseMainComponents();
+        Shutdown(0);
+    }
+
+    private async Task StopComponentsAsync()
+    {
+        if (_mainViewModel is not null) await _mainViewModel.FinishWritesAsync();
+        _updateWindow?.ForceClose();
+        _onboardingWindow?.ForceClose();
+        _onboardingWindow = null;
+        if (_updateService is { } updateService)
+            await updateService.WaitForDownloadsAsync(TimeSpan.FromSeconds(2));
+        if (_coordinator is not { } coordinator) return;
+        coordinator.StateChanged -= OnCoordinatorStateChanged;
+        coordinator.LogAdded -= OnCoordinatorLogAdded;
+        await coordinator.StopAsync();
+        coordinator.Dispose();
+        _coordinator = null;
+    }
+
+    private void CloseMainComponents()
+    {
         _trayIconManager?.Dispose();
         _trayIconManager = null;
 
@@ -565,8 +792,13 @@ public partial class App : WpfApplication
 
         _floatingWindow?.ForceCloseWindow();
         _mainWindow?.ForceCloseWindow();
+    }
 
-        Shutdown(0);
+    private void ReleaseSingleInstance()
+    {
+        if (_singleInstanceMutex is not { } mutex || !_ownsSingleInstance) return;
+        mutex.ReleaseMutex();
+        _ownsSingleInstance = false;
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -574,6 +806,8 @@ public partial class App : WpfApplication
         _watchdog?.SignalGracefulExit();
         _watchdogSessionEnding?.Cancel();
         _isShuttingDown = true;
+        _updateShutdown.Cancel();
+        _updateService?.Dispose();
         StopAutoHideWatcher();
         try { _coordinator?.Dispose(); }
         catch (Exception ex) { _crashLogger.Write("Shutdown", ex, terminating: false); }
@@ -582,8 +816,7 @@ public partial class App : WpfApplication
         _floatingViewModel?.Dispose();
         if (_singleInstanceMutex is { } mutex)
         {
-            if (_ownsSingleInstance)
-                mutex.ReleaseMutex();
+            ReleaseSingleInstance();
             mutex.Dispose();
             _singleInstanceMutex = null;
         }

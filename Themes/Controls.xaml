@@ -578,6 +578,9 @@
                         <Trigger Property="Tag" Value="Onboarding">
                             <Setter TargetName="Max" Property="Visibility" Value="Collapsed"/>
                         </Trigger>
+                        <Trigger Property="Tag" Value="UpdateDialog">
+                            <Setter TargetName="Max" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
                         <Trigger Property="WindowState" Value="Maximized">
                             <Setter TargetName="Frame" Property="Margin" Value="7"/>
                             <Setter TargetName="Max" Property="Content" Value="&#xE923;"/>

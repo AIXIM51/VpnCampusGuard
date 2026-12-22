@@ -87,6 +87,26 @@ internal sealed class ProcessWatchdogService(GuardLogger logger, string[] startu
         }
     }
 
+    public async Task StopAndWaitAsync(TimeSpan timeout)
+    {
+        SignalGracefulExit();
+        Process? child;
+        lock (_gate) child = _child;
+        if (child is null)
+            return;
+
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            await child.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            logger.Write(LogSeverity.Warning, "看门狗", "等待看门狗退出超时，更新安装器会重试替换。");
+        }
+        catch (InvalidOperationException) { }
+    }
+
     private void SignalLocked()
     {
         if (_exit is { } signal)

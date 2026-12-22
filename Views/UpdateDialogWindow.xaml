@@ -1,0 +1,47 @@
+<Window x:Class="VpnCampusGuard.Views.UpdateDialogWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="发现新版本" Style="{StaticResource Shell}" Tag="UpdateDialog"
+        Width="620" Height="480" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="OnWindowKeyDown">
+    <Grid Margin="24,16,24,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,12">
+            <WrapPanel>
+                <TextBlock Text="{Binding VersionText}" Style="{StaticResource Heading}" Margin="0,0,10,0"/>
+                <Border Background="{DynamicResource StatusWarningSubtle}" CornerRadius="8" Padding="8,3" VerticalAlignment="Center"
+                        Visibility="{Binding IsPrerelease, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="测试版" Foreground="{DynamicResource StatusWarning}"/>
+                </Border>
+            </WrapPanel>
+            <TextBlock Text="{Binding PublishedText}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+            <TextBlock Text="{Binding DistributionText}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Notes}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+        <StackPanel Grid.Row="2">
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+            <ProgressBar Value="{Binding Percentage, Mode=OneWay}" IsIndeterminate="{Binding Indeterminate}"
+                         Height="6" Margin="0,8,0,4" Foreground="{DynamicResource AccentFill}"
+                         Visibility="{Binding HasUpdatePackage, Converter={StaticResource BoolToVis}}"
+                         Background="{DynamicResource ElevatedBg}" BorderBrush="{DynamicResource BorderSubtle}"/>
+            <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Caption}" MinHeight="18"/>
+            <WrapPanel HorizontalAlignment="Right" Margin="0,10,0,0">
+                <Button Content="在浏览器打开" Command="{Binding BrowserCommand}" Style="{StaticResource Ghost}" Margin="0,0,6,4"/>
+                <Button Content="跳过此版本" Command="{Binding SkipCommand}" Style="{StaticResource Ghost}" Margin="0,0,6,4"/>
+                <Button Content="稍后再说" Command="{Binding CloseCommand}" Margin="0,0,6,4"/>
+                <Button Content="{Binding PrimaryText}" Command="{Binding PrimaryCommand}" Style="{StaticResource Primary}" Margin="0,0,0,4"/>
+            </WrapPanel>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -13,7 +13,7 @@
     <AssemblyName>VpnCampusGuard</AssemblyName>
     <RootNamespace>VpnCampusGuard</RootNamespace>
     <StartupObject>VpnCampusGuard.Program</StartupObject>
-    <VersionPrefix>1.1.0</VersionPrefix>
+    <VersionPrefix>1.2.0</VersionPrefix>
     <VersionSuffix></VersionSuffix>
     <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
     <FileVersion>$(VersionPrefix).0</FileVersion>
@@ -23,8 +23,6 @@
     <NeutralLanguage>zh-CN</NeutralLanguage>
     <Product>VPN 与专门网络互斥卫士 (VpnCampusGuard)</Product>
     <Description>Windows 10/11 原生桌面专门网络（校园网）与 VPN/代理互斥守护工具</Description>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>embedded</DebugType>
     <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
   </PropertyGroup>

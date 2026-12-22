@@ -67,6 +67,8 @@ public sealed class AppConfig
 
     public PreemptiveLockSettings PreemptiveLock { get; set; } = new();
 
+    public UpdateSettings Update { get; set; } = new();
+
     public static AppConfig CreateDefault()
     {
         return new AppConfig
@@ -150,6 +152,12 @@ public sealed class AppConfig
     /// </summary>
     public void Normalize()
     {
+        Update ??= new UpdateSettings();
+        if (!Enum.IsDefined(Update.DownloadRouteMode))
+            Update.DownloadRouteMode = UpdateDownloadRouteMode.AutoMirrorFallback;
+        Update.CustomMirrorPrefix = Update.CustomMirrorPrefix?.Trim() ?? string.Empty;
+        Update.SkippedVersion = string.IsNullOrWhiteSpace(Update.SkippedVersion) ? null : Update.SkippedVersion.Trim();
+
         PollingIntervalMs = Math.Clamp(PollingIntervalMs, 1000, 10000);
         DebounceConfirmMs = Math.Clamp(DebounceConfirmMs, 300, 500);
         FloatingWindow ??= new FloatingWindowSettings();
@@ -226,6 +234,15 @@ public sealed class AppConfig
         PropertyNameCaseInsensitive = true,
         Converters = { new JsonStringEnumConverter() }
     };
+}
+
+public sealed class UpdateSettings
+{
+    public bool AutoCheckOnStartup { get; set; } = true;
+    public bool IncludePrerelease { get; set; }
+    public UpdateDownloadRouteMode DownloadRouteMode { get; set; } = UpdateDownloadRouteMode.AutoMirrorFallback;
+    public string CustomMirrorPrefix { get; set; } = string.Empty;
+    public string? SkippedVersion { get; set; }
 }
 
 public sealed class AutoHideSettings

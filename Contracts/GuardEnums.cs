@@ -1,5 +1,18 @@
 namespace VpnCampusGuard.Contracts;
 
+public enum AppDistributionKind
+{
+    Portable = 0,
+    Installed = 1
+}
+
+public enum UpdateDownloadRouteMode
+{
+    AutoMirrorFallback = 0,
+    DomesticMirrorFirst = 1,
+    OfficialOnly = 2
+}
+
 public enum FullscreenHideScope
 {
     AnyScreen = 0,

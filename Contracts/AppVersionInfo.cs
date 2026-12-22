@@ -7,6 +7,18 @@ namespace VpnCampusGuard.Contracts;
 /// </summary>
 public static class AppVersionInfo
 {
+    public const string GitHubOwner = "AIXIM51";
+    public const string GitHubRepo = "VpnCampusGuard";
+    public const string GitHubRepoFullName = $"{GitHubOwner}/{GitHubRepo}";
+    public const string ReleasesPageUrl = $"https://github.com/{GitHubRepoFullName}/releases";
+    public const string AppExecutableFileName = "VpnCampusGuard.exe";
+    public const string TargetAssetFileName = AppExecutableFileName;
+    public const string SetupAssetFileName = "VpnCampusGuard-Setup-win-x64.exe";
+    public const string PortableAssetFileName = "VpnCampusGuard-Portable-win-x64.zip";
+    public const string InstallMarkerFileName = ".installed";
+    public const string UninstallerFileName = "unins000.exe";
+    public const string ChecksumAssetFileName = "SHA256SUMS.txt";
+
     public static string CurrentVersion { get; } = ResolveCurrentVersion(typeof(AppVersionInfo).Assembly);
 
     public static string DisplayVersion => FormatDisplayVersion(CurrentVersion);

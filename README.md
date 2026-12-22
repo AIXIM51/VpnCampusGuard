@@ -1,7 +1,7 @@
 # VPN 与专门网络互斥卫士（VpnCampusGuard）
 
 ![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
-![Version](https://img.shields.io/badge/Version-v1.1.0-2563EB)
+![Version](https://img.shields.io/badge/Version-v1.2.0-2563EB)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
 ![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
 ![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
@@ -29,6 +29,9 @@
   - **四重防永久锁网保险**：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`（覆盖 Wi-Fi、有线网口与防火墙规则）、离开触发态/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
 - **事后兜底处置与多维度识别（最后防线，防自激隔离）**：仅当校园网与 VPN 仍同时生效（未被事前锁定拦住）时触发；仅基于真实活动物理网卡匹配 Wi-Fi SSID / 配置文件、IPv4 CIDR 网段、默认网关、DNS 后缀与直连内网探测（绕过系统代理且兼容门户 3xx 响应），严格隔离 TUN / VMware / Hyper-V / WSL / Docker 等虚拟网卡。
 - **VPN / 代理三维检测与安全处置**：综合监测系统代理（WinINet + PAC）、活动 VPN 虚拟网卡与进程名单；支持“实际接管流量才算开启”与“进程启动即算开启”双口径；自动关闭时先置 `ProxyEnable=0` 并通过 `wininet.dll` `InternetSetOption(39/37)` 刷新浏览器代理，再精准结束命中进程树；内置 15 秒 3 次复活熔断与不可消除虚拟网卡升级强告警机制。
+- **基于 GitHub Releases 的安全在线更新（双形态自动适配）**：内置 4 个纯 HTTPS 国内加速节点并支持自动故障转移，提供「自动选最快（内置国内加速，推荐）」「优先使用内置国内镜像」「仅直连 GitHub 官方」三种线路策略及自定义 HTTPS 加速前缀；支持启动后延迟 10 秒静默检查（静默自启、全屏免打扰或新手引导期间不抢焦点）与主面板/托盘手动检查、正式版/测试版通道切换及跳过指定版本。应用内自动识别当前运行形态并走双通道安全升级：
+  - **标准安装版（推荐）**：匹配 `VpnCampusGuard-Setup-win-x64.exe`，强制校验 PE 文件头（`MZ`）与逐字节 SHA-256（优先官方 API `digest` 或官方直连 `SHA256SUMS.txt`，官方不可达时经多独立加速节点交叉核验），停看门狗优雅退出后静默覆盖升级并自动重启新版；
+  - **绿色便携版**：匹配 `VpnCampusGuard-Portable-win-x64.zip`，强制校验 ZIP 魔数、Zip-Slip/Zip-Bomb 防护、根目录 `VpnCampusGuard.exe` 合法性与逐字节 SHA-256，停看门狗优雅退出后由外部脚本暂存解压、将旧程序目录备份至 `.update_backup` 并全量覆盖，任一步失败自动回滚旧版并拉起，所有更新缓存收敛于 `%USERPROFILE%\VpnCampusGuard\updates\`。
 
 ## 版本号命名与发布规则
 
@@ -46,14 +49,17 @@
 - **严禁在多处代码硬编码版本号**：界面展示、托盘与崩溃日志统一通过 `Contracts/AppVersionInfo.cs`（或程序集元数据）动态读取。
 - 每次正式提版须同步对齐 4 处：
   1. `VpnCampusGuard.csproj`（`<VersionPrefix>` / `<VersionSuffix>`）
-  2. `dist\VpnCampusGuard.exe` 文件属性与界面标题栏动态显示
+  2. `dist\app\VpnCampusGuard.exe` 与 `dist\VpnCampusGuard-Setup-win-x64.exe` 文件属性及界面标题栏动态显示
   3. 本 `README.md` 下方「版本记录（Changelog）」
   4. Git Tag 与 GitHub Release Tag（固定 `vX.Y.Z` 格式）
 
 ### 3. 产物命名与在线更新兼容性
 
-- 本地构建与运行时可执行文件名**固定为 `VpnCampusGuard.exe`**，以保障 Windows 计划任务开机自启动（`VpnCampusGuard_AutoStart`）及后续 GitHub Releases 原地覆盖在线更新路径稳定不变。
-- 对外发布 GitHub Release 时，建议同步上传 `VpnCampusGuard.exe` 与 `SHA256SUMS.txt`（`build.ps1` 构建结束时会自动输出当前版本号与 SHA-256 校验值）；如需本地归档多版本，可按 `VpnCampusGuard-v{MAJOR}.{MINOR}.{PATCH}-win-x64.exe` 命名留存副本。
+- 程序主可执行文件名**固定为 `VpnCampusGuard.exe`**，以保障 Windows 计划任务开机自启动（`VpnCampusGuard_AutoStart`）及在线覆盖升级路径稳定不变。
+- 对外发布采用标准目录拆分自包含（.NET 8 `win-x64`，无需预装运行时）的双产物方案，GitHub Release 同步上传以下三项文件：
+  - **标准安装版（推荐）**：`VpnCampusGuard-Setup-win-x64.exe`（基于 Inno Setup 6，简体中文向导、固定 AppId 覆盖升级保留规则、卸载前自动解除遗留网络锁定并清理开机计划任务、交互卸载询问是否保留 `%USERPROFILE%\VpnCampusGuard` 配置）
+  - **绿色便携版**：`VpnCampusGuard-Portable-win-x64.zip`（解压到独立文件夹直接运行 `VpnCampusGuard.exe`，免安装）
+  - **校验清单**：`SHA256SUMS.txt`（`build.ps1` 构建结束自动生成标准双空格格式 SHA-256 摘要，供在线更新强校验与用户核对）
 
 ### 4. 版本记录（Changelog）
 
@@ -61,17 +67,27 @@
 
 | 版本号 | 发布日期 | 变更摘要 |
 | --- | --- | --- |
+| `v1.2.0` | 2026-12-22 | **新增**：基于 GitHub Releases 的安全在线更新——内置 4 个纯 HTTPS 国内加速节点并支持自动故障转移，提供「自动选最快」「优先国内镜像」「仅官方直连」三种线路与自定义 HTTPS 加速前缀，支持启动后延迟静默检查、主面板/托盘手动检查、正式版/测试版通道与跳过版本；下载全程强制校验 PE/ZIP 文件头、Zip-Slip/Zip-Bomb 安全边界与逐字节 SHA-256（官方 `digest`/`SHA256SUMS.txt` 优先，官方不可达时经多独立镜像交叉核验）。<br>**新增**：标准目录拆分自包含分发与双产物打包体系——提供 Inno Setup 6 简体中文标准安装版（`VpnCampusGuard-Setup-win-x64.exe`，支持覆盖升级保留规则、卸载自动解除残留网络锁并清理计划任务及询问保留配置）与免安装绿色便携版（`VpnCampusGuard-Portable-win-x64.zip`），在线更新自动识别当前运行形态分别走静默覆盖升级或安全备份回滚替换闭环。 |
 | `v1.1.0` | 2026-12-22 | **新增**：双向事前零暴露防护——连校园网时自动通过 Windows 防火墙出站规则提前封锁已知 VPN 联网，支持自动静默学习与手动勾选/添加 `.exe` 路径（严格保护系统关键进程与本软件自身），完整纳入写前账本、三场景自动解锁、三端一键急救与离线急救脚本，并同步新增桌宠反向防护气泡台词。<br>**优化**：主面板、系统托盘与新手引导统一改名为「事后兜底处置 / 事后兜底策略」，清晰区分事前主力拦截与事后兜底边界。<br>**修复**：彻底修复「多屏范围」及同页下拉框收起态显示原始记录文本的 Bug，并补齐下拉框禁用态视觉反馈。 |
 | `v1.0.0` | 2026-12-22 | **首个正式基线版本**：包含专门网络/VPN 互斥检测与事前零暴露网络锁定（Wi-Fi + 有线 + 四重防锁死保险）、Linear 深浅双主题 GUI、5 步大白话新手引导、无边框透明「大肥鱼」桌宠（6 图轮换 + 人物气泡）、游戏/全屏与自定义软件自动屏蔽免打扰、免 UAC 计划任务自启动、合规进程保活与用户目录数据存储；确立 SemVer 2.0 统一版本管理与标题栏动态版本号展示 |
 
-## 构建与运行
+## 安装、构建与运行
+
+### 1. 安装与使用（两种方式）
+
+- **标准安装版（推荐）**：下载并运行 `VpnCampusGuard-Setup-win-x64.exe`，按简体中文向导完成安装（默认目录 `Program Files\VpnCampusGuard`）。支持后续在应用内一键静默覆盖升级，且在系统控制面板卸载时会自动结束守护进程、执行离线网络解锁脚本、清理计划任务 `VpnCampusGuard_AutoStart` 并询问是否保留个人配置。
+- **绿色便携版**：下载 `VpnCampusGuard-Portable-win-x64.zip`，解压至独立文件夹后运行 `VpnCampusGuard.exe` 即可（支持应用内自动备份与目录覆盖更新）。
+
+> 两种形态均内嵌 `.NET 8 win-x64` 运行时，用户无需额外安装 .NET Runtime；首次运行因 `app.manifest` 要求管理员权限将触发 UAC，开启“开机免弹窗自动启动”后将通过计划任务 `VpnCampusGuard_AutoStart` 以 `HighestAvailable` + `--minimized` 静默随系统登录启动。
+
+### 2. 本地源码构建（需 .NET 8 SDK + Inno Setup 6）
 
 ```powershell
-# 在本目录下执行 Release 编译与单文件自包含 EXE 打包
+# 在本目录下执行 Release 编译校验、标准目录拆分自包含发布、绿色 ZIP 打包与 Inno Setup 安装包编译
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-打包产物输出至 `dist\VpnCampusGuard.exe`（`win-x64` 单文件自包含免安装，首次运行因 `app.manifest` 要求管理员权限将触发 UAC；在主面板或托盘开启“开机免弹窗自动启动”后将通过计划任务 `VpnCampusGuard_AutoStart` 以 `HighestAvailable` + `--minimized` 静默随系统登录启动）。
+构建完成后自动输出至 `dist\`：`dist\app\`（拆分应用目录）、`dist\VpnCampusGuard-Setup-win-x64.exe`、`dist\VpnCampusGuard-Portable-win-x64.zip` 与 `dist\SHA256SUMS.txt`。
 
 ## 目录结构
 
@@ -82,7 +98,10 @@ VpnCampusGuard/
 ├── README.md                                  # 项目说明、全 AI 生成声明与版本规范
 ├── VpnCampusGuard.csproj                      # .NET 8 Windows WPF + WinForms 工程配置
 ├── app.manifest                               # requireAdministrator 权限与系统兼容声明
-├── build.ps1                                  # 一键编译与单文件自包含 EXE 发布脚本
+├── build.ps1                                  # 一键编译、目录拆分自包含发布与双产物（Setup + Portable + SHA256SUMS）打包脚本
+├── installer/                                 # Inno Setup 6 安装脚本与简体中文向导语言包
+│   ├── Languages/ChineseSimplified.isl        # 简体中文向导覆盖包
+│   └── VpnCampusGuard.iss                     # 参数化安装、静默覆盖升级与安全卸载清理脚本
 ├── App.xaml / App.xaml.cs                     # 单实例入口、三层异常兜底、看门狗启动分流与优雅退出
 ├── Assets/
 │   ├── Stickers/                              # 6 张纯透明内嵌大肥鱼 GIF 与 NOTICE.txt
@@ -111,6 +130,7 @@ VpnCampusGuard/
 │   ├── AutoStartTaskService.cs
 │   ├── ConfigStore.cs
 │   ├── CrashLogger.cs
+│   ├── GitHubMirrorCatalog.cs                 # 内置国内 HTTPS 加速节点池、自定义前缀校验与线路队列生成
 │   ├── GuardLogger.cs
 │   ├── HiddenProcess.cs
 │   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤、有线网口启停与防火墙出站封锁执行器
@@ -119,9 +139,12 @@ VpnCampusGuard/
 │   ├── ProcessTerminator.cs
 │   ├── ProcessWatchdogService.cs
 │   ├── RegistryProxyMonitor.cs
+│   ├── SemanticVersion.cs                     # SemVer 2.0 版本解析与优先级比较器
 │   ├── SpecialNetworkDetector.cs
 │   ├── SystemProxyService.cs
 │   ├── TextPattern.cs
+│   ├── UpdateInstaller.cs                     # 写权限预检、脚本校验引导、原地安全替换回滚与残留清理
+│   ├── UpdateService.cs                       # GitHub Releases 多源故障转移检查、流式下载与 SHA-256/PE 强校验
 │   ├── VpnDetector.cs
 │   └── VpnExecutablePathPolicy.cs             # 已知 VPN 程序路径规范化与系统关键进程保护校验
 ├── Core/                                      # 守护状态机与并发防抖协调器
@@ -139,7 +162,8 @@ VpnCampusGuard/
 │   ├── MascotPresentationPolicy.cs            # 桌宠 10 状态萌系大肥鱼台词、4 档语义色与气泡保底策略
 │   ├── MascotStickerPool.cs                   # 6 张纯透明大肥鱼贴图无相邻重复轮换池
 │   ├── ObservableObject.cs
-│   └── OnboardingViewModel.cs                 # 独立 5 步大白话新手指引视图模型
+│   ├── OnboardingViewModel.cs                 # 独立 5 步大白话新手指引视图模型
+│   └── UpdateDialogViewModel.cs               # 独立「发现新版本」更新弹窗视图模型
 ├── Views/                                     # 悬浮窗、6 页主配置面板、独立新手引导与交互选择器弹窗
 │   ├── Controls/LightweightGifImage.cs        # 零第三方依赖的 WPF GIF 播放控件
 │   ├── Controls/FloatingStatusCard.xaml / .cs # 标准卡片与桌宠详情共用视图
@@ -148,12 +172,17 @@ VpnCampusGuard/
 │   ├── MainWindow.xaml / .cs
 │   ├── NetworkCaptureDialog.xaml / .cs
 │   ├── OnboardingWindow.xaml / .cs            # 独立居中式 5 步大白话新手指引弹窗
-│   └── ProcessPickerDialog.xaml / .cs
+│   ├── ProcessPickerDialog.xaml / .cs
+│   └── UpdateDialogWindow.xaml / .cs          # 独立居中式「发现新版本」下载与重启更新弹窗
 ├── Tests/                                     # 零 NuGet 依赖核心逻辑与防锁死状态机单元测试
 │   ├── VpnCampusGuard.Tests.csproj
-│   └── Program.cs
+│   ├── Program.cs
+│   └── UpdateTests.cs                         # SemVer、多源故障转移、防投毒强校验与原地替换回滚测试
 └── dist/
-    └── VpnCampusGuard.exe                     # 单文件自包含 Release 可执行程序
+    ├── app/                                   # 标准目录拆分自包含应用文件（VpnCampusGuard.exe + .NET 8 运行库）
+    ├── VpnCampusGuard-Setup-win-x64.exe       # Inno Setup 6 标准安装版（主推）
+    ├── VpnCampusGuard-Portable-win-x64.zip    # 免安装绿色便携版压缩包
+    └── SHA256SUMS.txt                         # 双产物标准 SHA-256 校验清单
 ```
 
 ## 开源协议与素材署名

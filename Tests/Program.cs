@@ -10,7 +10,7 @@ using VpnCampusGuard.Views.Controls;
 
 namespace VpnCampusGuard.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
 
@@ -39,6 +39,20 @@ internal static class Program
             ("全屏排除白名单与多屏范围", TestAutoHideFullscreenScope),
             ("紧急告警穿透与免打扰彻底静默", TestAutoHideUrgentVisibility),
             ("版本单一源头与语义化格式校验", TestAppVersionInfo),
+            ("更新：SemVer 2.0 优先级与非法标签", TestUpdateVersions),
+            ("更新：国内镜像、自定义地址与线路顺序", TestUpdateRoutes),
+            ("更新：多格式 SHA-256 校验表", TestUpdateChecksums),
+            ("更新：双产物匹配、校验表与缺包提示", TestUpdateAssetSelection),
+            ("更新：安装版故障转移，拦截 HTML、错误文件头和篡改", TestUpdateFailover),
+            ("更新：便携版 ZIP 安全校验与故障转移", TestPortableUpdateValidation),
+            ("更新：官方校验值优先，官方不可达时镜像交叉核验并防篡改", TestUpdateHashTrust),
+            ("更新：正式版、测试版、跳过与旧配置", TestUpdateReleaseFiltering),
+            ("更新：API 不可用时通过发布页与 Atom 查找", TestUpdateReleaseFallback),
+            ("更新：下载取消后清理临时文件", TestUpdateCancellation),
+            ("更新：形态识别、安装预检、脚本参数与缓存清理", TestUpdateInstaller),
+            ("更新：便携版启动失败后完整回滚并重启旧版", TestUpdateRollback),
+            ("更新：便携版全量替换、启动与清理", TestUpdateInstallSuccess),
+            ("更新：安装版脚本和安装包被改动时拒绝执行", TestInstalledUpdateTamper),
             ("反向防护与旧配置、旧账本兼容", TestFirewallLegacyFiles),
             ("校园网自动封锁 VPN 与名单变更、离网解锁", TestFirewallReconcile),
             ("防火墙写前记账、失败回滚与崩溃急救", TestFirewallRecovery),
@@ -471,8 +485,8 @@ internal static class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.1.0");
-        Assert(AppVersionInfo.DisplayVersion == "v1.1.0");
+        Assert(AppVersionInfo.CurrentVersion == "1.2.0");
+        Assert(AppVersionInfo.DisplayVersion == "v1.2.0");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");

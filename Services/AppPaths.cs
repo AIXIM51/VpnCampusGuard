@@ -7,7 +7,7 @@ namespace VpnCampusGuard.Services;
 /// <summary>
 /// 集中式运行时路径管理器。
 /// 统一将配置、日志与崩溃记录收敛至当前 Windows 用户主目录下的专属文件夹（%USERPROFILE%\VpnCampusGuard\），
-/// 严禁向可执行文件同级目录写入任何运行时数据。
+/// 原地更新时仅在程序目录使用写权限探针和程序备份。
 /// </summary>
 internal sealed class AppPaths
 {
@@ -21,11 +21,12 @@ internal sealed class AppPaths
     public string DataDirectory { get; }
     public string ConfigFilePath { get; }
     public string LogsDirectory { get; }
+    public string UpdatesDirectory { get; }
     public string NetworkLockLedgerPath { get; }
     public string EmergencyNetworkUnlockScriptPath { get; }
 
     /// <summary>
-    /// 可执行文件所在目录（仅用于只读定位程序自身或一次性读取旧版 config.json 进行平滑迁移，禁止写入）。
+    /// 可执行文件所在目录，用于定位程序、原地更新和读取旧版 config.json。
     /// </summary>
     public string ExecutableDirectory { get; }
     public string LegacyConfigFilePath { get; }
@@ -36,6 +37,7 @@ internal sealed class AppPaths
         DataDirectory = Path.Combine(UserProfileDirectory, AppFolderName);
         ConfigFilePath = Path.Combine(DataDirectory, ConfigFileName);
         LogsDirectory = Path.Combine(DataDirectory, LogsFolderName);
+        UpdatesDirectory = Path.Combine(DataDirectory, "updates");
         NetworkLockLedgerPath = Path.Combine(DataDirectory, "network_lock_state.json");
         EmergencyNetworkUnlockScriptPath = Path.Combine(DataDirectory, "应急解除网络锁定.bat");
         ExecutableDirectory = string.IsNullOrWhiteSpace(executableDirectory)

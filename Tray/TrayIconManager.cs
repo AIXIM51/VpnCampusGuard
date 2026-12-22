@@ -22,6 +22,8 @@ public sealed class TrayIconManager : IDisposable
 
     private readonly WinForms.ToolStripMenuItem _miOpenMain;
     private readonly WinForms.ToolStripMenuItem _miOnboarding;
+    private readonly WinForms.ToolStripMenuItem _miCheckForUpdates = new("检查更新");
+    private Font? _availableUpdateFont;
     private readonly WinForms.ToolStripMenuItem _miToggleFloating;
     private readonly WinForms.ToolStripMenuItem _miLockFloating;
     private readonly WinForms.ToolStripMenuItem _miMiniMascotMode;
@@ -45,6 +47,7 @@ public sealed class TrayIconManager : IDisposable
 
     public event Action? OpenMainWindowRequested;
     public event Action? OpenOnboardingRequested;
+    public event Action? CheckForUpdatesRequested;
     public event Action? ToggleFloatingWindowRequested;
     public event Action<bool>? ToggleLockFloatingRequested;
     public event Action<bool>? ToggleMiniMascotModeRequested;
@@ -127,6 +130,8 @@ public sealed class TrayIconManager : IDisposable
 
         _menu.Items.Add(_miOpenMain);
         _menu.Items.Add(_miOnboarding);
+        _miCheckForUpdates.Click += (_, _) => CheckForUpdatesRequested?.Invoke();
+        _menu.Items.Add(_miCheckForUpdates);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
         _menu.Items.Add(_miToggleFloating);
         _menu.Items.Add(_miLockFloating);
@@ -189,6 +194,16 @@ public sealed class TrayIconManager : IDisposable
         _miEmergencyUnlockNetwork.Enabled = true;
 
         _notifyIcon.Text = BuildTooltip(snapshot);
+    }
+
+    public void SetAvailableUpdate(string? latestVersionDisplay)
+    {
+        if (_disposed) return;
+        _miCheckForUpdates.Text = latestVersionDisplay is null ? "检查更新" : $"发现新版本 {latestVersionDisplay}";
+        if (latestVersionDisplay is null)
+            _miCheckForUpdates.Font = _menu.Font;
+        else
+            _miCheckForUpdates.Font = _availableUpdateFont ??= new Font(_menu.Font, FontStyle.Bold);
     }
 
     public void ShowBalloon(string title, string message, WinForms.ToolTipIcon icon = WinForms.ToolTipIcon.Info, int timeoutMs = 3000)
@@ -477,6 +492,7 @@ public sealed class TrayIconManager : IDisposable
         _notifyIcon.Icon = null;
         _notifyIcon.Dispose();
         _menu.Dispose();
+        _availableUpdateFont?.Dispose();
 
         foreach (var icon in _iconCache.Values)
         {
