@@ -1,9 +1,15 @@
 using System.Net.NetworkInformation;
+using System.Net;
+using System.Net.Sockets;
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using VpnCampusGuard.Contracts;
 using VpnCampusGuard.Core;
+using VpnCampusGuard.Native;
 using VpnCampusGuard.Services;
 using VpnCampusGuard.ViewModels;
 using VpnCampusGuard.Views.Controls;
@@ -14,10 +20,15 @@ internal static partial class Program
 {
     private static int _passed;
 
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 3 && string.Equals(args[0], "--wfp-probe", StringComparison.Ordinal))
+            return await RunWfpProbeAsync(args[1], args[2]).ConfigureAwait(false);
+
         var tests = new (string Name, Func<Task> Run)[]
         {
+            ("WFP x64 ABI 布局", TestWfpLayout),
+            ("WFP 动态会话内核联动（管理员环境）", TestWfpKernelProbe),
             ("总览与设置原地切换、分类记忆和返回请求", TestSettingsNavigation),
             ("设置保存失败后保留草稿与当前分类", TestSettingsSaveFailure),
             ("设置草稿完整回滚并保留即时偏好", TestSettingsDraftDiscard),
@@ -58,10 +69,11 @@ internal static partial class Program
             ("更新：便携版全量替换、启动与清理", TestUpdateInstallSuccess),
             ("更新：安装版脚本和安装包被改动时拒绝执行", TestInstalledUpdateTamper),
             ("反向防护与旧配置、旧账本兼容", TestFirewallLegacyFiles),
-            ("校园网自动封锁 VPN 与名单变更、离网解锁", TestFirewallReconcile),
-            ("防火墙写前记账、失败回滚与崩溃急救", TestFirewallRecovery),
-            ("全方向手动解锁、防回锁与退出恢复", TestFirewallEmergencyUnlock),
-            ("防火墙路径保护与安全规则名", TestFirewallPathPolicy),
+            ("旧版 netsh 防火墙账本残留一次性自动清理", TestLegacyFirewallCleanup),
+            ("校园网自动 WFP 封锁 VPN、名单热更新、缺失路径容错与离网解除", TestFirewallReconcile),
+            ("WFP 规则仅存内存，不写账本与急救脚本", TestWfpNotPersisted),
+            ("全方向手动解锁、防回锁与退出恢复（含 WFP）", TestFirewallEmergencyUnlock),
+            ("WFP 路径保护与安全规则名", TestFirewallPathPolicy),
             ("下拉选项中文回退与反向封锁桌宠提示", TestFirewallPresentation),
         };
         foreach (var test in tests)
@@ -71,6 +83,110 @@ internal static partial class Program
         }
         Console.WriteLine($"全部测试通过：{_passed}/{tests.Length}");
         return 0;
+    }
+
+    private static async Task<int> RunWfpProbeAsync(string host, string portText)
+    {
+        if (!int.TryParse(portText, out var port) || port is < 1 or > 65535)
+            return 2;
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(host, port).ConfigureAwait(false);
+            Console.WriteLine("OK");
+            return 0;
+        }
+        catch (SocketException ex)
+        {
+            Console.WriteLine($"SOCKET_ERROR:{(int)ex.SocketErrorCode}:{ex.SocketErrorCode}");
+            return 1;
+        }
+        catch (Exception ex) when (ex.InnerException is SocketException socket)
+        {
+            Console.WriteLine($"SOCKET_ERROR:{(int)socket.SocketErrorCode}:{socket.SocketErrorCode}");
+            return 1;
+        }
+    }
+
+    private static Task TestWfpLayout()
+    {
+        Assert(Marshal.SizeOf<WfpNative.FWPM_DISPLAY_DATA0>() == 16);
+        Assert(Marshal.SizeOf<WfpNative.FWP_BYTE_BLOB>() == 16);
+        Assert(Marshal.SizeOf<WfpNative.FWPM_SESSION0>() == 72);
+        Assert(Marshal.SizeOf<WfpNative.FWPM_SUBLAYER0>() == 72);
+        Assert(Marshal.SizeOf<WfpNative.FWP_VALUE0>() == 16);
+        Assert(Marshal.SizeOf<WfpNative.FWP_CONDITION_VALUE0>() == 16);
+        Assert(Marshal.SizeOf<WfpNative.FWPM_FILTER_CONDITION0>() == 40);
+        Assert(Marshal.SizeOf<WfpNative.FWPM_ACTION0>() == 20);
+        Assert(Marshal.SizeOf<WfpNative.FWPM_FILTER0>() == 200);
+        Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.RawContext)).ToInt32() == 152);
+        Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.Reserved)).ToInt32() == 168);
+        Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.FilterId)).ToInt32() == 176);
+        Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.EffectiveWeight)).ToInt32() == 184);
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestWfpKernelProbe()
+    {
+        if (!OperatingSystem.IsWindows() || !new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                .IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            Console.WriteLine("SKIP WFP probe: administrator permission is required.");
+            return;
+        }
+
+        var source = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+        {
+            Console.WriteLine("SKIP WFP probe: test host was not found.");
+            return;
+        }
+
+        var copy = Path.Combine(Path.GetDirectoryName(source)!, $"WfpProbe_{Guid.NewGuid():N}.exe");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            File.Copy(source, copy);
+            Assert((await RunWfpProbeProcessAsync(copy, port).ConfigureAwait(false)).ExitCode == 0);
+            using var blocker = new WfpNative();
+            var ruleName = NetshNetworkLockExecutor.FirewallRuleName(copy);
+            var applied = blocker.Add(copy, ruleName);
+            Assert(applied.Outcome == WfpBlockOutcome.Applied);
+            var blocked = await RunWfpProbeProcessAsync(copy, port).ConfigureAwait(false);
+            Assert(blocked.SocketErrorCode == SocketError.AccessDenied);
+            Assert(blocker.Remove(copy));
+            Assert((await RunWfpProbeProcessAsync(copy, port).ConfigureAwait(false)).ExitCode == 0);
+            Assert(blocker.Add(copy, ruleName).Outcome == WfpBlockOutcome.Applied);
+            blocker.Dispose();
+            Assert((await RunWfpProbeProcessAsync(copy, port).ConfigureAwait(false)).ExitCode == 0);
+        }
+        finally
+        {
+            try { File.Delete(copy); } catch { }
+        }
+    }
+
+    private static async Task<(int ExitCode, SocketError? SocketErrorCode)> RunWfpProbeProcessAsync(string executable,
+        int port)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = executable,
+            Arguments = $"--wfp-probe 127.0.0.1 {port}",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        })!;
+        var output = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        var parts = output.Trim().Split(':');
+        return parts.Length == 3 && parts[0] == "SOCKET_ERROR"
+            && int.TryParse(parts[1], out var code) && Enum.IsDefined(typeof(SocketError), code)
+            ? (process.ExitCode, (SocketError?)code)
+            : (process.ExitCode, null);
     }
 
     private static Task TestSettingsNavigation()
@@ -635,8 +751,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.3.1");
-        Assert(AppVersionInfo.DisplayVersion == "v1.3.1");
+        Assert(AppVersionInfo.CurrentVersion == "1.3.2");
+        Assert(AppVersionInfo.DisplayVersion == "v1.3.2");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");
@@ -657,69 +773,95 @@ internal static partial class Program
         return Task.CompletedTask;
     }
 
+    private static async Task TestLegacyFirewallCleanup()
+    {
+        var (service, paths, config, fake, wfp) = CreateWithWfp();
+        var vpn = Path.Combine(paths.DataDirectory, "VPN.exe");
+        var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
+        var store = new NetworkLockLedgerStore(paths);
+        store.SaveLedger(new NetworkLockLedger([], [], [new FirewallLockEntry(name, vpn, true)]));
+        Assert(store.Load().FirewallEntries.Length == 1);
+
+        // 首次巡检即静默清理一次旧版 netsh 规则，并同步清除账本与急救脚本。
+        await service.ReconcileFirewallAsync(config, false, false, CancellationToken.None);
+        Assert(fake.Firewall.SequenceEqual([(name, vpn, false)]));
+        Assert(!store.Load().HasEntries && wfp.Entries.Count == 0);
+        Assert(!File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath).Contains(name, StringComparison.Ordinal));
+        await service.ReconcileFirewallAsync(config, false, false, CancellationToken.None);
+        Assert(fake.Firewall.Count == 1);
+    }
+
     private static async Task TestFirewallReconcile()
     {
-        var (service, paths, config, fake) = Create();
+        var (service, paths, config, fake, wfp) = CreateWithWfp();
         var root = paths.DataDirectory;
         var vpn = Path.Combine(root, "示例 VPN.exe");
         var updated = Path.Combine(root, "另一个 VPN.exe");
-        var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
-        config.PreemptiveLock.KnownVpnExecutablePaths = [vpn, vpn.ToUpperInvariant()];
+        var missing = Path.Combine(root, "已卸载 VPN.exe");
+        wfp.Missing.Add(missing);
+        config.PreemptiveLock.KnownVpnExecutablePaths = [missing, vpn, vpn.ToUpperInvariant()];
         var token = CancellationToken.None;
         var ledger = new NetworkLockLedgerStore(paths);
         await service.ReconcileFirewallAsync(config, true, true, token);
-        Assert(fake.Firewall.Count == 0);
+        Assert(wfp.Entries.Count == 0);
         await service.ReconcileFirewallAsync(config, true, false, token, () => false);
-        Assert(fake.Firewall.Count == 0);
+        Assert(wfp.Entries.Count == 0);
+
+        // 缺失路径安全跳过，不影响其余有效路径。
         await service.ReconcileFirewallAsync(config, true, false, token);
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(fake.Firewall.SequenceEqual([(name, vpn, true)]));
-        Assert(ledger.Load().FirewallEntries.Single() is { Applied: true });
+        Assert(wfp.Entries.Single().ExecutablePath == vpn);
+        Assert(wfp.Calls.Count(c => c.Blocked && c.Path == vpn) == 1);
+        Assert(fake.Firewall.Count == 0 && !ledger.Load().HasEntries);
         var status = service.GetStatus(config, VpnDetectionState.Off, paused: false, campusConnected: true);
         Assert(status.HasActiveLocks && status.LockedFirewallRules.Single().LockedAt != default
             && status.SummaryText == "校园网在线 · 已禁止 1 个已知 VPN 联网");
 
+        // 名单变更热更新：移除旧路径并施加新路径。
         config.PreemptiveLock.KnownVpnExecutablePaths = [updated];
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(fake.Firewall[1] == (name, vpn, false) && fake.Firewall[2].Path == updated && fake.Firewall[2].Blocked);
+        Assert(wfp.Entries.Single().ExecutablePath == updated && wfp.Calls.Contains((vpn, false)));
+
+        // 暂停监控立即清理，恢复后重新施加。
+        await service.ReconcileFirewallAsync(config, true, true, token);
+        Assert(wfp.Entries.Count == 0);
+        await service.ReconcileFirewallAsync(config, true, false, token);
+        Assert(wfp.Entries.Count == 1);
+
+        // 离开校园网立即移除并关闭会话。
+        var closes = wfp.CloseCount;
         await service.ReconcileFirewallAsync(config, false, false, token);
-        Assert(fake.Firewall.Count == 4 && fake.Firewall[^1].Path == updated && !fake.Firewall[^1].Blocked);
-        Assert(!ledger.Load().HasEntries);
+        Assert(wfp.Entries.Count == 0 && wfp.CloseCount > closes);
+        Assert(fake.Firewall.Count == 0 && !ledger.Load().HasEntries);
     }
 
-    private static async Task TestFirewallRecovery()
+    private static async Task TestWfpNotPersisted()
     {
-        var (service, paths, config, fake) = Create();
-        var root = paths.DataDirectory;
-        var vpn = Path.Combine(root, "VPN.exe");
+        var (service, paths, config, _, wfp) = CreateWithWfp();
+        var vpn = Path.Combine(paths.DataDirectory, "VPN.exe");
         var name = NetshNetworkLockExecutor.FirewallRuleName(vpn);
-        var ledger = new NetworkLockLedgerStore(paths);
         var token = CancellationToken.None;
         config.PreemptiveLock.KnownVpnExecutablePaths = [vpn];
-        var fail = true;
-        fake.FirewallHook = (_, blocked) =>
-        {
-            Assert(blocked && !ledger.Load().FirewallEntries.Single().Applied);
-            var script = File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath);
-            Assert(script.Contains($"netsh.exe\" advfirewall firewall delete rule name=\"{name}\"\r\nif errorlevel 1 set \"VCG_FAILED=1\""));
-            return fail ? new(LockCommandOutcome.Failed) : new(LockCommandOutcome.Unknown);
-        };
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(!ledger.Load().HasEntries);
-        fail = false;
-        await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(ledger.Load().FirewallEntries.Single() is { Applied: false });
+        Assert(wfp.Entries.Count == 1);
+        var store = new NetworkLockLedgerStore(paths);
+        Assert(!store.Load().HasEntries);
+        var script = File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath);
+        Assert(!script.Contains("advfirewall", StringComparison.Ordinal) && !script.Contains(name, StringComparison.Ordinal));
 
-        var afterCrash = new FakeExecutor();
-        var restarted = new PreemptiveNetworkLockService(ledger, afterCrash, new GuardLogger(paths));
+        // 进程异常退出后内核已销毁动态规则；重启的服务无残留也不再调用 netsh。
+        var wfp2 = new FakeWfp();
+        var fake2 = new FakeExecutor();
+        using var restarted = new PreemptiveNetworkLockService(store, fake2, new GuardLogger(paths), wfp2);
         await restarted.ReconcileFirewallAsync(config, false, false, token);
-        Assert(afterCrash.Firewall.SequenceEqual([(name, vpn, false)]));
-        Assert(!ledger.Load().HasEntries && !File.ReadAllText(paths.EmergencyNetworkUnlockScriptPath).Contains(name));
+        Assert(fake2.Firewall.Count == 0 && wfp2.Entries.Count == 0);
+        service.Dispose();
+        Assert(wfp.Entries.Count == 0);
     }
 
     private static async Task TestFirewallEmergencyUnlock()
     {
-        var (service, paths, config, fake) = Create();
+        var (service, paths, config, fake, wfp) = CreateWithWfp();
         var root = paths.DataDirectory;
         var vpn = Path.Combine(root, "VPN.exe");
         var id = Guid.NewGuid();
@@ -731,26 +873,28 @@ internal static partial class Program
             new HashSet<Guid>(), () => { }, token);
         await service.ReconcileFirewallAsync(config, true, false, token);
         var ledger = new NetworkLockLedgerStore(paths);
-        Assert(ledger.Load() is { Wifi.Length: 1, Wired.Length: 1, FirewallEntries.Length: 1 });
+        Assert(ledger.Load() is { Wifi.Length: 1, Wired.Length: 1, FirewallEntries.Length: 0 } && wfp.Entries.Count == 1);
         Assert((await service.UnlockAllAsync(config.PreemptiveLock, VpnDetectionState.Active, token, campusConnected: true)).Success);
         Assert(!ledger.Load().HasEntries && fake.Wifi[^1] == ("Campus", false) && fake.Wired[^1] == (id, true)
-            && fake.Firewall[^1] is { Blocked: false });
+            && wfp.Entries.Count == 0);
+
+        // 本次校园网连接期间防回锁；离网重连后恢复。
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(fake.Firewall.Count == 2);
+        Assert(wfp.Entries.Count == 0);
         await service.ReconcileFirewallAsync(config, false, false, token);
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(fake.Firewall.Count == 3 && fake.Firewall[^1].Blocked);
+        Assert(wfp.Entries.Count == 1);
         Assert((await service.UnlockAllAsync(config.PreemptiveLock, VpnDetectionState.Off, token, campusConnected: true)).Success);
         service.ConfigurationChanged();
         await service.ReconcileFirewallAsync(config, true, false, token);
-        Assert(fake.Firewall.Count == 5 && fake.Firewall[^1].Blocked);
+        Assert(wfp.Entries.Count == 1);
         Assert((await service.StopAsync(token)).Success);
-        Assert(fake.Firewall.Count == 6 && !fake.Firewall[^1].Blocked && !ledger.Load().HasEntries);
+        Assert(wfp.Entries.Count == 0 && !ledger.Load().HasEntries && fake.Firewall.Count == 0);
     }
 
     private static async Task TestFirewallPathPolicy()
     {
-        var (service, paths, config, fake) = Create();
+        var (service, paths, config, _, wfp) = CreateWithWfp();
         var root = paths.DataDirectory;
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         string[] rejected =
@@ -772,9 +916,8 @@ internal static partial class Program
         Assert(!NetshNetworkLockExecutor.IsFirewallRuleName(name + "\" & echo"));
         config.PreemptiveLock.KnownVpnExecutablePaths = [.. rejected, vpn];
         await service.ReconcileFirewallAsync(config, true, false, CancellationToken.None);
-        Assert(fake.Firewall.SequenceEqual([(name, vpn, true)]));
+        Assert(wfp.Calls.Count == 1 && wfp.Entries.Single().ExecutablePath == vpn);
     }
-
     private static Task TestFirewallPresentation()
     {
         Assert(new AutoHideOption<FullscreenHideScope>(FullscreenHideScope.AnyScreen, "任意屏幕").ToString() == "任意屏幕");
@@ -797,6 +940,13 @@ internal static partial class Program
         var logger = new GuardLogger(paths);
         var service = new PreemptiveNetworkLockService(new NetworkLockLedgerStore(paths), fake, logger);
         return (service, paths, AppConfig.CreateDefault(), fake);
+    }
+
+    private static (PreemptiveNetworkLockService Service, AppPaths Paths, AppConfig Config, FakeExecutor Fake, FakeWfp Wfp) CreateWithWfp()
+    {
+        var root = Temp(); var paths = new AppPaths(root, root); var fake = new FakeExecutor(); var wfp = new FakeWfp();
+        var service = new PreemptiveNetworkLockService(new NetworkLockLedgerStore(paths), fake, new GuardLogger(paths), wfp);
+        return (service, paths, AppConfig.CreateDefault(), fake, wfp);
     }
 
     private static AdapterClassifier.WiredAdapter Wired(Guid id, bool up, bool active) =>
@@ -845,17 +995,41 @@ internal static partial class Program
         public void Dispose() { }
     }
 
+    private sealed class FakeWfp : IWfpOutboundBlocker
+    {
+        public readonly List<(string Path, bool Blocked)> Calls = [];
+        public readonly HashSet<string> Missing = new(StringComparer.OrdinalIgnoreCase);
+        public int CloseCount;
+        private readonly Dictionary<string, WfpBlockedEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyList<WfpBlockedEntry> Entries => _entries.Values.ToArray();
+        public WfpBlockResult Add(string executablePath, string ruleName)
+        {
+            Calls.Add((executablePath, true));
+            if (Missing.Contains(executablePath))
+                return new(WfpBlockOutcome.SkippedMissingFile, executablePath, "missing");
+            _entries[executablePath] = new(ruleName, executablePath, DateTimeOffset.Now, 1, 2);
+            return new(WfpBlockOutcome.Applied, executablePath, null, 1, 2);
+        }
+        public bool Remove(string executablePath)
+        {
+            Calls.Add((executablePath, false));
+            _entries.Remove(executablePath);
+            return true;
+        }
+        public void ClearAndClose() { CloseCount++; _entries.Clear(); }
+        public void Dispose() => ClearAndClose();
+    }
+
     private sealed class FakeExecutor : INetworkLockExecutor
     {
         public readonly List<(string Ssid, bool Blocked)> Wifi = [];
         public readonly List<(Guid Id, bool Enabled)> Wired = [];
         public readonly List<(string Name, string Path, bool Blocked)> Firewall = [];
         public Func<string, bool, LockCommandResult>? WifiHook;
-        public Func<string, bool, LockCommandResult>? FirewallHook;
         public Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token)
         {
             Firewall.Add((ruleName, executablePath, blocked));
-            return Task.FromResult(FirewallHook?.Invoke(executablePath, blocked) ?? LockCommandResult.Ok);
+            return Task.FromResult(LockCommandResult.Ok);
         }
         public Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token)
         {
@@ -869,3 +1043,5 @@ internal static partial class Program
         }
     }
 }
+
+

@@ -1,20 +1,27 @@
 using System.IO;
 using System.Net.NetworkInformation;
 using VpnCampusGuard.Contracts;
+using VpnCampusGuard.Native;
 
 namespace VpnCampusGuard.Services;
 
 // 所有变更在 GuardCoordinator.Session.Serial 内执行。账本记录也包括结果不确定但仍需恢复的操作。
-internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store, INetworkLockExecutor executor, GuardLogger logger)
+// 连校园网时的 VPN 出站阻断使用 WFP 动态会话：规则只存在于内核内存，进程退出或崩溃时由系统自动销毁，
+// 因此不写入账本与急救脚本；账本中的 Firewall 条目仅用于一次性清理旧版本遗留的 netsh 规则。
+internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store, INetworkLockExecutor executor,
+    GuardLogger logger, IWfpOutboundBlocker? wfp = null) : IDisposable
 {
     internal const string LinkDownMessage = "VPN 运行中检测到有线网断开，为防误插校园网已锁定网口";
 
     private NetworkLockLedger _ledger = NetworkLockLedger.Empty;
     private readonly HashSet<Guid> _armedForLinkDown = [];
     private readonly HashSet<Guid> _keepVpnUnlockedAdapterIds = [];
+    private readonly HashSet<string> _wfpIssues = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IWfpOutboundBlocker _wfp = wfp ?? new WfpNative();
     private bool _loaded, _manualUnlockSuppressed, _hidePending;
     private bool _firewallManualUnlockSuppressed;
     private bool _scriptDirty;
+    private bool _disposed;
 
     public static bool IsVpnTrigger(PreemptiveLockSettings settings, VpnDetectionState state) =>
         state == VpnDetectionState.Active || (settings.LockOnVpnStandby && state == VpnDetectionState.Standby);
@@ -32,6 +39,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
     {
         if (!EnsureLoaded())
             return;
+
+        await CleanLegacyFirewallEntriesAsync(token).ConfigureAwait(false);
 
         var settings = config.PreemptiveLock;
         var trigger = settings.Enabled && IsVpnTrigger(settings, vpn);
@@ -143,34 +152,50 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         if (!EnsureLoaded())
             return;
 
+        await CleanLegacyFirewallEntriesAsync(token).ConfigureAwait(false);
+
         var settings = config.PreemptiveLock;
         if (!settings.Enabled || !settings.LockVpnOutboundOnCampus || !campusConnected)
         {
             _firewallManualUnlockSuppressed = false;
-            await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
+            _wfpIssues.Clear();
+            ClearWfp();
+            return;
+        }
+        if (paused)
+        {
+            ClearWfp();
             return;
         }
 
         var desired = VpnExecutablePathPolicy.Normalize(settings.KnownVpnExecutablePaths)
             .ToDictionary(NetshNetworkLockExecutor.FirewallRuleName, StringComparer.Ordinal);
-        await UnlockFirewallEntriesAsync(_ledger.FirewallEntries.Where(e =>
-            _firewallManualUnlockSuppressed || !desired.ContainsKey(e.RuleName)).ToArray(), token).ConfigureAwait(false);
+        foreach (var entry in _wfp.Entries.Where(e =>
+            _firewallManualUnlockSuppressed || !desired.ContainsKey(e.RuleName)).ToArray())
+        {
+            if (_wfp.Remove(entry.ExecutablePath))
+                logger.Write(LogSeverity.Action, "网络锁定", $"已解除 WFP 出站阻断：{entry.ExecutablePath}");
+        }
 
         foreach (var (ruleName, path) in desired)
         {
-            if (paused || _firewallManualUnlockSuppressed || !(canLock?.Invoke() ?? true))
+            if (_firewallManualUnlockSuppressed || !(canLock?.Invoke() ?? true))
                 break;
-            var existing = _ledger.FirewallEntries.FirstOrDefault(e => e.RuleName == ruleName);
-            if (existing is { Applied: true })
+            if (_wfp.Entries.Any(e => string.Equals(e.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)))
                 continue;
-            var entry = existing ?? new FirewallLockEntry(ruleName, path) { LockedAt = DateTimeOffset.Now };
-            if (!PrepareLock(_ledger with { Firewall = existing is null ? [.. _ledger.FirewallEntries, entry] : _ledger.FirewallEntries }))
-                continue;
-
-            var result = await executor.SetFirewallBlockAsync(ruleName, path, true, token).ConfigureAwait(false);
-            FinishLock(result, path,
-                _ledger with { Firewall = _ledger.FirewallEntries.Select(e => e == entry ? e with { Applied = true } : e).ToArray() },
-                _ledger with { Firewall = _ledger.FirewallEntries.Where(e => e != entry || existing is not null).ToArray() });
+            var result = _wfp.Add(path, ruleName);
+            if (result.Outcome == WfpBlockOutcome.Applied)
+            {
+                _wfpIssues.Remove(path);
+                logger.Write(LogSeverity.Action, "网络锁定", $"已施加 WFP 出站阻断：{path}");
+            }
+            else if (_wfpIssues.Add(path))
+            {
+                // 缺失文件只记录一次，不影响其余有效路径。
+                logger.Write(LogSeverity.Warning, "网络锁定",
+                    result.Outcome == WfpBlockOutcome.SkippedMissingFile
+                        ? $"已跳过不存在的 VPN 文件：{path}" : $"无法施加 WFP 出站阻断：{path}", result.Details);
+            }
         }
     }
 
@@ -191,7 +216,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
     {
         if (!EnsureLoaded())
             return OperationResult.Fail("无法读取网络锁定账本，请使用离线急救脚本。", store.EmergencyScriptPath);
-        var success = await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
+        var success = ClearWfp();
+        success &= await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
         success &= await UnlockEntriesAsync(_ledger.Wifi, _ledger.Wired, token).ConfigureAwait(false);
         return success
             ? OperationResult.Ok("已解除全部网络锁定。")
@@ -222,14 +248,20 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         var (_, skipped) = SelectSsids(config);
         var settings = config.PreemptiveLock;
         var forward = _ledger.Wired.Length != 0 || _ledger.Wifi.Length != 0;
-        var firewall = _ledger.FirewallEntries;
+        // 旧版账本残留（待清理）与当前 WFP 内存规则合并展示，保持界面契约不变。
+        var firewall = _ledger.FirewallEntries
+            .Concat(_wfp.Entries.Select(e => new FirewallLockEntry(e.RuleName, e.ExecutablePath, true)
+                { LockedAt = e.LockedAt }))
+            .DistinctBy(e => e.ExecutablePath, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var hasEntries = forward || firewall.Length != 0;
         var uncertain = forward && (_manualUnlockSuppressed || !IsVpnTrigger(settings, vpn)
                 || _ledger.Wired.Any(e => !e.Applied) || _ledger.Wifi.Any(e => !e.Applied))
             || firewall.Length != 0 && (!campusConnected || !settings.LockVpnOutboundOnCampus
                 || _firewallManualUnlockSuppressed || firewall.Any(e => !e.Applied));
         var summary = !_loaded ? "网络锁定账本尚未读取"
             : pending is not null ? "有线网已断开并锁定网口，请确认操作"
-            : _ledger.HasEntries ? uncertain || !settings.Enabled
+            : hasEntries ? uncertain || !settings.Enabled
                 ? "存在待确认或待恢复的网络锁定，请查看日志"
                 : forward && firewall.Length != 0
                 ? $"已锁定 {_ledger.Wifi.Length} 个 Wi-Fi、{_ledger.Wired.Length} 个有线口、{firewall.Length} 个已知 VPN"
@@ -375,12 +407,19 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         return saved;
     }
 
+    // 一次性清理旧版本遗留的 netsh 防火墙规则；成功后从账本和急救脚本中移除。
+    private async Task CleanLegacyFirewallEntriesAsync(CancellationToken token)
+    {
+        if (_ledger.FirewallEntries.Length != 0)
+            await UnlockFirewallEntriesAsync(_ledger.FirewallEntries, token).ConfigureAwait(false);
+    }
+
     private async Task<bool> UnlockFirewallEntriesAsync(IEnumerable<FirewallLockEntry> entries, CancellationToken token)
     {
         var success = true;
         try
         {
-            foreach (var entry in entries)
+            foreach (var entry in entries.ToArray())
             {
                 var result = await executor.SetFirewallBlockAsync(entry.RuleName, entry.ExecutablePath, false, token).ConfigureAwait(false);
                 if (UnlockSucceeded(result, entry.ExecutablePath))
@@ -394,6 +433,23 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             success &= RefreshScript();
         }
         return success;
+    }
+
+    private bool ClearWfp()
+    {
+        try
+        {
+            var had = _wfp.Entries.Count != 0;
+            _wfp.ClearAndClose();
+            if (had)
+                logger.Write(LogSeverity.Action, "网络锁定", "已解除全部 WFP 出站阻断。");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.Write(LogSeverity.Warning, "网络锁定", "无法完整清理 WFP 出站阻断。", ex.Message);
+            return false;
+        }
     }
 
     private bool UnlockSucceeded(LockCommandResult result, string target)
@@ -438,5 +494,14 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             logger.Write(LogSeverity.Error, "网络锁定", "无法更新离线急救脚本。", ex.Message);
             return false;
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        try { _wfp.ClearAndClose(); }
+        finally { _wfp.Dispose(); }
     }
 }

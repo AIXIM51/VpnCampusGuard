@@ -1,7 +1,7 @@
 # VPN 与专门网络互斥卫士（VpnCampusGuard）
 
 ![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
-![Version](https://img.shields.io/badge/Version-v1.3.1-2563EB)
+![Version](https://img.shields.io/badge/Version-v1.3.2-2563EB)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
 ![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
 ![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
@@ -25,8 +25,8 @@
 - **系统托盘模块**：GDI+ 代码自绘多色盾牌状态图标，提供主面板入口、「打开设置…」直达入口、深浅主题切换、浮窗显隐/穿透切换、事后兜底策略切换、暂停 10/30/60 分钟与恢复、代理急救清理、一键解除全部网络锁定、免 UAC 计划任务自启、检查更新及退出。
 - **双向事前零暴露网络锁定（主防线，默认启用）**：
   - **防开 VPN 时误连校园网**：VPN 开启期间提前通过 `netsh wlan` 过滤精确校园网 SSID（自动跳过 `*`/`?` 通配符并提示）、事前禁用非活跃受管控物理有线网卡，并在有线联网跑 VPN 时启用「拔线即锁口」防热插拔误接校园网（弹窗提供「关闭 VPN 并解锁网口」/「保持 VPN 并解锁网口」一键处置）；
-  - **防连校园网时误开 VPN**：校园网在线期间自动通过 Windows 防火墙出站规则（WFP 内核层）提前封锁已记住的已知 VPN 程序联网（离开校园网自动删规则），支持后台静默学习与主界面手动勾选/添加 `.exe` 路径，并严格拒绝系统关键进程与本软件自身路径；
-  - **四重防永久锁网保险**：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`（覆盖 Wi-Fi、有线网口与防火墙规则）、离开触发态/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
+  - **防连校园网时误开 VPN**：校园网在线期间通过 Windows 原生 WFP（Windows Filtering Platform，`fwpuclnt.dll`）**动态会话**在内核 `ALE_AUTH_CONNECT_V4/V6` 层对已记住的已知 VPN 程序下发硬阻断过滤器，IPv4 与 IPv6 出站连接在内核层被直接拒绝；该机制**不依赖 Windows Defender 防火墙的公用/专用/域开关**（即使系统防火墙全部关闭，只要基础过滤引擎 `BFE` 服务运行即生效），规则仅存在于内核内存，离开校园网、暂停监控、一键解锁或退出时立即移除，进程正常退出或被强杀崩溃时由 Windows 内核自动销毁全部规则，永不残留锁死；旧版本遗留的 `netsh advfirewall` 规则会在升级后首次巡检时自动一次性清理。支持后台静默学习与主界面手动勾选/添加 `.exe` 路径（磁盘上已不存在的路径自动跳过，不影响其余路径），并严格拒绝系统关键进程与本软件自身路径；
+  - **四重防永久锁网保险**：写前原子账本 `%USERPROFILE%\VpnCampusGuard\network_lock_state.json`（覆盖 Wi-Fi 与有线网口；WFP 内核规则随进程生命周期自动销毁，无需落盘，账本仅用于兼容并清理旧版遗留的防火墙规则）、离开触发态/正常退出/异常重启三场景自动解锁闭环、主界面/浮窗/托盘三端常驻「一键解除全部网络锁定」（含本次会话防回锁抑制）及独立离线管理员脚本 `%USERPROFILE%\VpnCampusGuard\应急解除网络锁定.bat`。
 - **事后兜底处置与多维度识别（最后防线，防自激隔离）**：仅当校园网与 VPN 仍同时生效（未被事前锁定拦住）时触发；仅基于真实活动物理网卡匹配 Wi-Fi SSID / 配置文件、IPv4 CIDR 网段、默认网关、DNS 后缀与直连内网探测（绕过系统代理且兼容门户 3xx 响应），严格隔离 TUN / VMware / Hyper-V / WSL / Docker 等虚拟网卡。
 - **VPN / 代理三维检测与安全处置**：综合监测系统代理（WinINet + PAC）、活动 VPN 虚拟网卡与进程名单；支持“实际接管流量才算开启”与“进程启动即算开启”双口径；自动关闭时先置 `ProxyEnable=0` 并通过 `wininet.dll` `InternetSetOption(39/37)` 刷新浏览器代理，再精准结束命中进程树；内置 15 秒 3 次复活熔断与不可消除虚拟网卡升级强告警机制。
 - **基于 GitHub Releases 的安全在线更新（双形态自动适配）**：内置 4 个纯 HTTPS 国内加速节点并支持自动故障转移，提供「自动选最快（内置国内加速，推荐）」「优先使用内置国内镜像」「仅直连 GitHub 官方」三种线路策略及自定义 HTTPS 加速前缀；支持启动后延迟 10 秒静默检查（静默自启、全屏免打扰或新手引导期间不抢焦点）与主面板/托盘手动检查、正式版/测试版通道切换及跳过指定版本。应用内自动识别当前运行形态并走双通道安全升级：
@@ -67,6 +67,7 @@
 
 | 版本号 | 发布日期 | 变更摘要 |
 | --- | --- | --- |
+| `v1.3.2` | 2026-12-22 | **优化**：连校园网时禁止已知 VPN 联网的底层执行器由 `netsh advfirewall` 防火墙规则升级为 Windows 原生 WFP（`fwpuclnt.dll`）动态会话内核过滤——在 `ALE_AUTH_CONNECT_V4/V6` 层对已知 VPN 程序下发 IPv4/IPv6 硬阻断，不再依赖 Windows Defender 防火墙的公用/专用/域开关（防火墙全部关闭时仍生效，仅需 `BFE` 服务运行）；规则仅存于内核内存，离开校园网、暂停监控、一键解除或退出时立即移除，进程退出或崩溃由系统内核自动销毁，永不残留锁死，且不再为其读写 `network_lock_state.json` 与急救脚本。<br>**新增**：`Native/WfpNative.cs`（动态会话、专属高权重子层、事务保护、`SafeHandle` 句柄管理与原生内存安全释放）；磁盘上已不存在的 VPN 路径自动跳过且不影响其余路径；管理员实机 WFP 内核拦截与恢复联动测试及 x64 结构体布局断言。<br>**修复**：升级后首次巡检自动一次性清理旧版本遗留的 `VpnCampusGuard_BlockVpn_*` 防火墙规则并从账本移除，老用户无历史残留。 |
 | `v1.3.1` | 2026-12-22 | **优化**：将独立设置弹窗合并回主窗口内实现「状态总览 ↔ 设置中心」单窗口原地淡入切换（默认 `1000×700`），保留 3 大组 8 分类设置结构与上次浏览分类记忆；左侧导航顶部固定醒目「← 返回总览」按钮，并支持 `Esc` 键与鼠标侧键后退快速返回；返回总览及隐藏到托盘均具备未保存草稿三选防丢保护，托盘、新手引导与子弹窗层级全部统一至主窗口。 |
 | `v1.3.0` | 2026-12-22 | **新增**：独立分组「设置」中心窗口（`SettingsWindow`），将全部配置与处置日志重组为 3 大组 8 分类（防护规则 / 偏好设置 / 运行记录）并配备差异化图标与上次浏览分类记忆；新增未保存草稿关闭三选保护（保存并关闭 / 放弃更改并完整回滚 / 取消）。<br>**优化**：主窗口重构为精简「状态总览」单页仪表盘（移除左侧标签栏与底部草稿栏，将 3 张诊断明细表收纳进默认折叠面板，新增防线摘要快捷直达条与左下角「设置 / 查看日志」固定入口）；托盘菜单新增「打开设置…」直达入口，新手引导「去手动填写」直跳设置窗专门网络规则页。<br>**修复**：统一设置窗内各子弹窗与更新弹窗的 `Owner` 层级归属防止落到窗口后方，并收口无边框窗口标题栏绑定消除子弹窗冗余绑定警告。 |
 | `v1.2.0` | 2026-12-22 | **新增**：基于 GitHub Releases 的安全在线更新——内置 4 个纯 HTTPS 国内加速节点并支持自动故障转移，提供「自动选最快」「优先国内镜像」「仅官方直连」三种线路与自定义 HTTPS 加速前缀，支持启动后延迟静默检查、主面板/托盘手动检查、正式版/测试版通道与跳过版本；下载全程强制校验 PE/ZIP 文件头、Zip-Slip/Zip-Bomb 安全边界与逐字节 SHA-256（官方 `digest`/`SHA256SUMS.txt` 优先，官方不可达时经多独立镜像交叉核验）。<br>**新增**：标准目录拆分自包含分发与双产物打包体系——提供 Inno Setup 6 简体中文标准安装版（`VpnCampusGuard-Setup-win-x64.exe`，支持覆盖升级保留规则、卸载自动解除残留网络锁并清理计划任务及询问保留配置）与免安装绿色便携版（`VpnCampusGuard-Portable-win-x64.zip`），在线更新自动识别当前运行形态分别走静默覆盖升级或安全备份回滚替换闭环。 |
@@ -116,13 +117,14 @@ VpnCampusGuard/
 │   ├── IGuardCoordinator.cs
 │   ├── NetworkInspectionModels.cs
 │   └── OnboardingPolicy.cs                    # 新手引导首启弹出纯函数判定
-├── Native/                                    # Win32 P/Invoke 封装（WLAN/WinINet/RegNotify/全屏/网卡/进程树）
+├── Native/                                    # Win32 P/Invoke 封装（WLAN/WinINet/RegNotify/全屏/网卡/进程树/WFP）
 │   ├── FullscreenNative.cs
 │   ├── IpHelperNative.cs
 │   ├── ProcessPowerNative.cs
 │   ├── ProcessTreeNative.cs
 │   ├── RegistryNotifyNative.cs
 │   ├── UserProfileNative.cs
+│   ├── WfpNative.cs                           # fwpuclnt.dll WFP 动态会话：子层、双栈 ALE 出站硬阻断、事务与句柄安全释放
 │   ├── WinInetNative.cs
 │   └── WlanNative.cs
 ├── Services/                                  # 检测、处置、持久化、日志、计划任务与合规保活服务
@@ -135,9 +137,9 @@ VpnCampusGuard/
 │   ├── GitHubMirrorCatalog.cs                 # 内置国内 HTTPS 加速节点池、自定义前缀校验与线路队列生成
 │   ├── GuardLogger.cs
 │   ├── HiddenProcess.cs
-│   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤、有线网口启停与防火墙出站封锁执行器
+│   ├── NetshNetworkLockExecutor.cs            # 静默 netsh WLAN 过滤、有线网口启停执行器（及旧版防火墙规则清理）
 │   ├── NetworkLockLedgerStore.cs              # 写前原子锁定账本与 UTF-8 无 BOM 离线急救脚本生成
-│   ├── PreemptiveNetworkLockService.cs        # 双向事前零暴露网络锁定状态机（Wi-Fi/有线/防火墙出站/四重保险）
+│   ├── PreemptiveNetworkLockService.cs        # 双向事前零暴露网络锁定状态机（Wi-Fi/有线/WFP 内核出站阻断/四重保险）
 │   ├── ProcessTerminator.cs
 │   ├── ProcessWatchdogService.cs
 │   ├── RegistryProxyMonitor.cs

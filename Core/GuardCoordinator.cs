@@ -1231,6 +1231,7 @@ public sealed class GuardCoordinator : IGuardCoordinator
         public void Dispose()
         {
             Interlocked.Exchange(ref WiredLinkMonitor, null)?.Dispose();
+            NetworkLock.Dispose();
             SpecialNetwork.Dispose();
             Serial.Dispose();
             Wake.Dispose();
