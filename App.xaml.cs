@@ -54,8 +54,6 @@ public partial class App : WpfApplication
     private int _autoHideRefreshQueued;
     private MainWindowViewModel? _mainViewModel;
     private MainWindow? _mainWindow;
-    private SettingsWindow? _settingsWindow;
-    private SettingsSection? _lastSettingsSection;
     private OnboardingWindow? _onboardingWindow;
     private UpdateService? _updateService;
     private UpdateDialogWindow? _updateWindow;
@@ -295,7 +293,7 @@ public partial class App : WpfApplication
         _coordinator.StateChanged += OnCoordinatorStateChanged;
         _coordinator.LogAdded += OnCoordinatorLogAdded;
 
-        _floatingWindow.OpenMainWindowRequested += () => _mainWindow.ShowAndActivate();
+        _floatingWindow.OpenMainWindowRequested += ShowOverview;
         _floatingWindow.CloseVpnNowRequested += () => _ = HandleManualCloseVpnAsync();
         _floatingWindow.ResolveWiredCloseRequested += () => _ = HandleResolveWiredLinkDownAsync(true);
         _floatingWindow.ResolveWiredKeepRequested += () => _ = HandleResolveWiredLinkDownAsync(false);
@@ -311,9 +309,12 @@ public partial class App : WpfApplication
         _floatingWindow.MascotBubbleToggleRequested += SetMascotBubbleEnabled;
         _floatingWindow.HideRequested += () => _ = UpdatePreferenceAsync(cfg => cfg.FloatingWindow.IsVisible = false);
 
-        _trayIconManager.OpenMainWindowRequested += () => _mainWindow.ShowAndActivate();
-        _trayIconManager.OpenSettingsRequested += () => OpenSettings();
-        _mainViewModel.OpenSettingsRequested += OpenSettings;
+        _trayIconManager.OpenMainWindowRequested += ShowOverview;
+        _trayIconManager.OpenSettingsRequested += () =>
+        {
+            _mainViewModel.OpenSettings();
+            _mainWindow.ShowAndActivate();
+        };
         _mainViewModel.CheckForUpdatesRequested += () => CheckForUpdatesAsync(isManual: true);
         _mainViewModel.ShowUpdateRequested += () => ShowAvailableUpdate(useCurrentPreferences: true);
         _trayIconManager.CheckForUpdatesRequested += () =>
@@ -358,7 +359,7 @@ public partial class App : WpfApplication
             return;
         if (isManual && _updateWindow is not null)
         {
-            _updateWindow.ShowAtCenter(_settingsWindow?.IsVisible == true ? _settingsWindow : _mainWindow);
+            _updateWindow.ShowAtCenter(_mainWindow);
             return;
         }
         if (_updateCheck is not null && (!isManual || _updateCheckIsManual))
@@ -468,7 +469,7 @@ public partial class App : WpfApplication
             _updateWindow = new UpdateDialogWindow(viewModel);
             _updateWindow.Closed += (_, _) => _updateWindow = null;
         }
-        _updateWindow.ShowAtCenter(_settingsWindow?.IsVisible == true ? _settingsWindow : _mainWindow);
+        _updateWindow.ShowAtCenter(_mainWindow);
     }
 
     private async Task<OperationResult> ApplyDownloadedUpdateAsync(string readyPackagePath, string sha256, AppDistributionKind kind)
@@ -530,24 +531,11 @@ public partial class App : WpfApplication
         return OperationResult.Ok("正在重启并更新。");
     }
 
-    private void OpenSettings(SettingsSection? targetSection = null)
+    private void ShowOverview()
     {
-        if (_isShuttingDown || _mainViewModel is null) return;
-        if (_settingsWindow is null)
-        {
-            var window = new SettingsWindow(_mainViewModel);
-            window.Activated += OnAutoHideWindowChanged;
-            window.Closed += (_, _) =>
-            {
-                _lastSettingsSection = window.CurrentSection;
-                window.Activated -= OnAutoHideWindowChanged;
-                if (ReferenceEquals(_settingsWindow, window))
-                    _settingsWindow = null;
-            };
-            _settingsWindow = window;
-            targetSection ??= _lastSettingsSection;
-        }
-        _settingsWindow.ShowAtCenter(_mainWindow, targetSection);
+        if (_isShuttingDown || _mainWindow is null) return;
+        _mainWindow.ShowAndActivate();
+        _ = _mainWindow.TryReturnToOverviewAsync();
     }
 
     private void OpenOnboarding(bool resetToFirst)
@@ -559,7 +547,11 @@ public partial class App : WpfApplication
                 () => _ = CompleteOnboardingAsync(), () => _ = CompleteOnboardingAsync());
             _onboardingWindow = new OnboardingWindow(vm);
             vm.CaptureNetworkRequested += CaptureNetworkForOnboarding;
-            vm.ManualNetworkRequested += () => OpenSettings(SettingsSection.SpecialNetwork);
+            vm.ManualNetworkRequested += () =>
+            {
+                _mainViewModel.OpenSettings(SettingsSection.SpecialNetwork);
+                _mainWindow?.ShowAndActivate();
+            };
             vm.AddProcessRequested += PickProcessesForOnboarding;
             vm.WiredAdapterChanged += SetOnboardingWiredAdapter;
             vm.OpenDataDirectoryRequested += () => Process.Start(new ProcessStartInfo { FileName = _coordinator.DataDirectory, UseShellExecute = true });
@@ -794,8 +786,6 @@ public partial class App : WpfApplication
     {
         if (_mainViewModel is not null) await _mainViewModel.FinishWritesAsync();
         _updateWindow?.ForceClose();
-        _settingsWindow?.ForceClose();
-        _settingsWindow = null;
         _onboardingWindow?.ForceClose();
         _onboardingWindow = null;
         if (_updateService is { } updateService)

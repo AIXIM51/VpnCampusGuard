@@ -14,7 +14,7 @@ public enum SettingsSection
     Logs
 }
 
-/// <summary>主面板与设置窗口共享的实时状态、配置草稿和交互命令。</summary>
+/// <summary>总览与设置视图共享的实时状态、配置草稿和交互命令。</summary>
 public sealed class MainWindowViewModel : ObservableObject
 {
     private readonly IGuardCoordinator _coordinator;
@@ -26,6 +26,8 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly Action<double> _previewFloatingOpacityAction;
 
     private AppConfig _workingConfig;
+    private bool _isSettingsViewOpen;
+    private SettingsSection _selectedSettingsSection = SettingsSection.SpecialNetwork;
     private bool _restoringDraft;
     private ConflictActionMode _savedConflictMode;
 
@@ -74,8 +76,9 @@ public sealed class MainWindowViewModel : ObservableObject
 
         ToggleThemeCommand = new RelayCommand(() => ChangeTheme(IsDarkTheme ? AppThemeMode.Light : AppThemeMode.Dark));
         OpenOnboardingCommand = new RelayCommand(() => OpenOnboardingRequested?.Invoke());
-        OpenSettingsCommand = new RelayCommand(target => OpenSettingsRequested?.Invoke(target as SettingsSection?));
-        OpenLogsSettingsCommand = new RelayCommand(() => OpenSettingsRequested?.Invoke(SettingsSection.Logs));
+        OpenSettingsCommand = new RelayCommand(target => OpenSettings(target as SettingsSection?));
+        OpenLogsSettingsCommand = new RelayCommand(() => OpenSettings(SettingsSection.Logs));
+        BackToOverviewCommand = new RelayCommand(() => BackToOverviewRequested?.Invoke());
         ForceScanCommand = new AsyncRelayCommand(ForceScanAsync);
         EmergencyClearProxyCommand = new AsyncRelayCommand(EmergencyClearProxyAsync);
         ManualCloseVpnCommand = new AsyncRelayCommand(ManualCloseVpnAsync);
@@ -388,10 +391,33 @@ public sealed class MainWindowViewModel : ObservableObject
     public ObservableCollection<GuardLogEntry> VisibleLogs { get; } = new();
     private readonly List<GuardLogEntry> _allCachedLogs = new();
 
-    // === 命令 ===
+    // === 视图导航 ===
+    public bool IsSettingsViewOpen
+    {
+        get => _isSettingsViewOpen;
+        private set => SetProperty(ref _isSettingsViewOpen, value);
+    }
+
+    public SettingsSection SelectedSettingsSection
+    {
+        get => _selectedSettingsSection;
+        set => SetProperty(ref _selectedSettingsSection, value);
+    }
+
+    public void OpenSettings(SettingsSection? section = null)
+    {
+        if (section.HasValue) SelectedSettingsSection = section.Value;
+        IsSettingsViewOpen = true;
+    }
+
+    public void OpenOverview() => IsSettingsViewOpen = false;
+
     public RelayCommand OpenSettingsCommand { get; }
     public RelayCommand OpenLogsSettingsCommand { get; }
-    public event Action<SettingsSection?>? OpenSettingsRequested;
+    public RelayCommand BackToOverviewCommand { get; }
+    public event Action? BackToOverviewRequested;
+
+    // === 命令 ===
     public AsyncRelayCommand ForceScanCommand { get; }
     public AsyncRelayCommand EmergencyClearProxyCommand { get; }
     public AsyncRelayCommand ManualCloseVpnCommand { get; }
@@ -893,7 +919,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public string DiagnosticSummaryText =>
         $"高级诊断明细 · 物理网卡 {ActivePhysicalAdapters.Count} / VPN 网卡 {ActiveVpnAdapters.Count} / 命中进程 {MatchedVpnProcesses.Count}";
 
-    // 总览始终显示已生效的防护策略，即使设置窗口中还有未保存的编辑。
+    // 总览始终显示已生效的防护策略，即使设置视图中还有未保存的编辑。
     public string PreemptiveLockSummary { get; private set; } = string.Empty;
     public string ConflictModeSummary { get; private set; } = string.Empty;
 

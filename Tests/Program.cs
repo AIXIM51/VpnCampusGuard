@@ -18,6 +18,8 @@ internal static partial class Program
     {
         var tests = new (string Name, Func<Task> Run)[]
         {
+            ("总览与设置原地切换、分类记忆和返回请求", TestSettingsNavigation),
+            ("设置保存失败后保留草稿与当前分类", TestSettingsSaveFailure),
             ("设置草稿完整回滚并保留即时偏好", TestSettingsDraftDiscard),
             ("诊断摘要与防线状态摘要", TestDashboardSummaries),
             ("旧配置默认开启事前锁定", TestLegacyConfig),
@@ -69,6 +71,48 @@ internal static partial class Program
         }
         Console.WriteLine($"全部测试通过：{_passed}/{tests.Length}");
         return 0;
+    }
+
+    private static Task TestSettingsNavigation()
+    {
+        var model = CreateViewModel(new FakeViewModelCoordinator());
+        Assert(!model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SpecialNetwork);
+        model.OpenSettings(SettingsSection.AutoHide);
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.AutoHide);
+        model.OpenOverview();
+        Assert(!model.IsSettingsViewOpen);
+        model.OpenSettings();
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.AutoHide);
+
+        model.OpenOverview();
+        model.OpenSettingsCommand.Execute(SettingsSection.PreemptiveLock);
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.PreemptiveLock);
+        model.SelectedSettingsSection = SettingsSection.GeneralGuard;
+        model.OpenOverview();
+        model.OpenSettingsCommand.Execute(null);
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.GeneralGuard);
+        model.OpenOverview();
+        model.OpenLogsSettingsCommand.Execute(null);
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.Logs);
+
+        var requests = 0;
+        model.BackToOverviewRequested += () => requests++;
+        model.BackToOverviewCommand.Execute(null);
+        Assert(requests == 1 && model.IsSettingsViewOpen && !model.HasPendingChanges);
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestSettingsSaveFailure()
+    {
+        var model = CreateViewModel(new FakeViewModelCoordinator());
+        model.OpenSettings(SettingsSection.SoftwareUpdate);
+        model.UpdateCustomMirrorPrefix = "invalid";
+        await model.SaveCurrentConfigAsync();
+        Assert(model.HasPendingChanges && model.UpdateCustomMirrorPrefix == "invalid");
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SoftwareUpdate);
+        model.DiscardPendingChanges();
+        Assert(!model.HasPendingChanges && model.UpdateCustomMirrorPrefix == string.Empty);
+        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SoftwareUpdate);
     }
 
     private static Task TestDashboardSummaries()
@@ -591,8 +635,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.3.0");
-        Assert(AppVersionInfo.DisplayVersion == "v1.3.0");
+        Assert(AppVersionInfo.CurrentVersion == "1.3.1");
+        Assert(AppVersionInfo.DisplayVersion == "v1.3.1");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");

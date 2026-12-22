@@ -1,5 +1,5 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:views="clr-namespace:VpnCampusGuard.Views"
+                    xmlns:controls="clr-namespace:VpnCampusGuard.Views.Controls"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
@@ -525,9 +525,22 @@
                 <ControlTemplate TargetType="TabControl">
                     <DockPanel>
                         <Border Width="208" Padding="10,6,6,12" Background="{DynamicResource SurfaceBg}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource BorderSubtle}">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" Margin="0,0,4,0"/>
-                            </ScrollViewer>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,0,0,1"
+                                        Padding="0,6,0,12" Margin="0,0,4,0">
+                                    <Button Style="{StaticResource Primary}" Command="{Binding BackToOverviewCommand}"
+                                            Height="40" FontSize="14" AutomationProperties.Name="返回总览" ToolTip="返回总览 (Esc)">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE72B;" FontSize="16"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <TextBlock Text="返回总览" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Border>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" Margin="0,0,4,0"/>
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
                         <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" Margin="24,20,20,0"/>
                     </DockPanel>
@@ -535,13 +548,13 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style TargetType="{x:Type views:SettingsTab}">
+    <Style TargetType="{x:Type controls:SettingsTab}">
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
         <Setter Property="Margin" Value="0,0,0,4"/>
         <Setter Property="Template">
             <Setter.Value>
-                <ControlTemplate TargetType="{x:Type views:SettingsTab}">
+                <ControlTemplate TargetType="{x:Type controls:SettingsTab}">
                     <StackPanel>
                         <TextBlock x:Name="Group" Text="{Binding GroupTitle, RelativeSource={RelativeSource TemplatedParent}}"
                                    Foreground="{DynamicResource TextMuted}" FontSize="12" FontWeight="SemiBold" Margin="13,16,0,8"/>
@@ -555,7 +568,7 @@
                         </Grid>
                     </StackPanel>
                     <ControlTemplate.Triggers>
-                        <DataTrigger Binding="{Binding GroupTitle, RelativeSource={RelativeSource TemplatedParent}}" Value="{x:Null}">
+                        <DataTrigger Binding="{Binding GroupTitle, RelativeSource={RelativeSource Self}}" Value="{x:Null}">
                             <Setter TargetName="Group" Property="Visibility" Value="Collapsed"/>
                         </DataTrigger>
                         <Trigger Property="IsSelected" Value="True">
@@ -667,12 +680,6 @@
                             <Setter TargetName="Badge" Property="Style" Value="{StaticResource ShellStatusBadge}"/>
                             <Setter TargetName="BadgeLabel" Property="Style" Value="{StaticResource ShellStatusBadgeLabel}"/>
                             <Setter TargetName="Close" Property="ToolTip" Value="隐藏到系统托盘"/>
-                        </Trigger>
-                        <Trigger Property="Tag" Value="Settings">
-                            <Setter TargetName="Theme" Property="Visibility" Value="Visible"/>
-                            <Setter TargetName="Theme" Property="Style" Value="{StaticResource ShellThemeButton}"/>
-                            <Setter TargetName="VersionBadge" Property="Visibility" Value="Visible"/>
-                            <Setter TargetName="VersionBadge" Property="Text" Value="{Binding AppVersionDisplay}"/>
                         </Trigger>
                         <Trigger Property="Tag" Value="Onboarding">
                             <Setter TargetName="Max" Property="Visibility" Value="Collapsed"/>
