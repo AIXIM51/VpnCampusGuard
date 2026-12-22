@@ -7,9 +7,14 @@ using VpnCampusGuard.Services;
 
 namespace VpnCampusGuard.ViewModels;
 
-/// <summary>
-/// 主设置与状态面板窗口视图模型，覆盖 5 个功能页的数据模型与交互命令。
-/// </summary>
+public enum SettingsSection
+{
+    SpecialNetwork, PreemptiveLock, VpnDetection,
+    GeneralGuard, FloatingMascot, AutoHide, SoftwareUpdate,
+    Logs
+}
+
+/// <summary>主面板与设置窗口共享的实时状态、配置草稿和交互命令。</summary>
 public sealed class MainWindowViewModel : ObservableObject
 {
     private readonly IGuardCoordinator _coordinator;
@@ -20,7 +25,8 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly Action<bool> _setMascotBubbleEnabledAction;
     private readonly Action<double> _previewFloatingOpacityAction;
 
-    private readonly AppConfig _workingConfig;
+    private AppConfig _workingConfig;
+    private bool _restoringDraft;
     private ConflictActionMode _savedConflictMode;
 
     private string _overallStatusBadge = "守护正常";
@@ -68,6 +74,8 @@ public sealed class MainWindowViewModel : ObservableObject
 
         ToggleThemeCommand = new RelayCommand(() => ChangeTheme(IsDarkTheme ? AppThemeMode.Light : AppThemeMode.Dark));
         OpenOnboardingCommand = new RelayCommand(() => OpenOnboardingRequested?.Invoke());
+        OpenSettingsCommand = new RelayCommand(target => OpenSettingsRequested?.Invoke(target as SettingsSection?));
+        OpenLogsSettingsCommand = new RelayCommand(() => OpenSettingsRequested?.Invoke(SettingsSection.Logs));
         ForceScanCommand = new AsyncRelayCommand(ForceScanAsync);
         EmergencyClearProxyCommand = new AsyncRelayCommand(EmergencyClearProxyAsync);
         ManualCloseVpnCommand = new AsyncRelayCommand(ManualCloseVpnAsync);
@@ -135,11 +143,9 @@ public sealed class MainWindowViewModel : ObservableObject
         OpenLogsDirectoryCommand = new RelayCommand(OpenLogsDirectory);
 
         _savedConflictMode = _workingConfig.ConflictMode;
-        foreach (var rule in _workingConfig.SpecialNetwork.Rules)
-            SpecialNetworkRules.Add(SpecialNetworkRuleEditor.FromModel(rule));
-        SelectedSpecialRule = SpecialNetworkRules.FirstOrDefault();
-        foreach (var process in _workingConfig.VpnDetection.ProcessRules)
-            ProcessRules.Add(VpnProcessRuleEditor.FromModel(process));
+        UpdateDefenseSummary(_workingConfig);
+        ReloadRuleEditors();
+        RefreshKnownVpnPrograms(PreemptiveLock);
         TrackEditors(SpecialNetworkRules);
         TrackEditors(ProcessRules);
         foreach (var rule in _workingConfig.AutoHide.CustomBlockRules)
@@ -147,7 +153,7 @@ public sealed class MainWindowViewModel : ObservableObject
         TrackEditors(AutoHideRules);
         PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(SpecialNetworkEnabled) or nameof(IsTrafficTakeoverMode)
+            if (e.PropertyName is nameof(SpecialNetworkEnabled) or nameof(IsTrafficTakeoverMode) or nameof(IsProcessPresenceMode)
                 or nameof(DetectSystemProxy) or nameof(DetectVirtualAdapters) or nameof(DetectProcesses)
                 or nameof(PlayAlertSound) or nameof(FloatingOpacity)
                 or nameof(HideOnFullscreenOrGame) or nameof(EnableCustomBlockList) or nameof(FullscreenScope)
@@ -349,6 +355,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     private void MarkEdited()
     {
+        if (_restoringDraft) return;
         _draftRevision++;
         OnPropertyChanged(nameof(HasPendingChanges));
     }
@@ -382,6 +389,9 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly List<GuardLogEntry> _allCachedLogs = new();
 
     // === 命令 ===
+    public RelayCommand OpenSettingsCommand { get; }
+    public RelayCommand OpenLogsSettingsCommand { get; }
+    public event Action<SettingsSection?>? OpenSettingsRequested;
     public AsyncRelayCommand ForceScanCommand { get; }
     public AsyncRelayCommand EmergencyClearProxyCommand { get; }
     public AsyncRelayCommand ManualCloseVpnCommand { get; }
@@ -880,6 +890,22 @@ public sealed class MainWindowViewModel : ObservableObject
     public VpnDetectionState VpnState { get; private set; }
     public string ScanTime { get; private set; } = string.Empty;
 
+    public string DiagnosticSummaryText =>
+        $"高级诊断明细 · 物理网卡 {ActivePhysicalAdapters.Count} / VPN 网卡 {ActiveVpnAdapters.Count} / 命中进程 {MatchedVpnProcesses.Count}";
+
+    // 总览始终显示已生效的防护策略，即使设置窗口中还有未保存的编辑。
+    public string PreemptiveLockSummary { get; private set; } = string.Empty;
+    public string ConflictModeSummary { get; private set; } = string.Empty;
+
+    private void UpdateDefenseSummary(AppConfig applied)
+    {
+        PreemptiveLockSummary = applied.PreemptiveLock.Enabled ? "事前锁定：已开启" : "事前锁定：已关闭";
+        ConflictModeSummary = applied.ConflictMode == ConflictActionMode.AlertOnly
+            ? "事后兜底：仅置顶强提醒" : "事后兜底：自动关闭 VPN 并清理代理";
+        OnPropertyChanged(nameof(PreemptiveLockSummary));
+        OnPropertyChanged(nameof(ConflictModeSummary));
+    }
+
     public void ApplySnapshot(GuardStateSnapshot snapshot)
     {
         AutoHideSummary = snapshot.IsAutoHiddenByApp
@@ -952,11 +978,14 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSkippedWildcardSsids));
         OnPropertyChanged(nameof(SkippedWildcardSsidsText));
         OnPropertyChanged(nameof(PhysicalWiredAdapters));
-        RefreshKnownVpnPrograms(snapshot.PreemptiveLock, _coordinator.CurrentConfig.PreemptiveLock.KnownVpnExecutablePaths);
+        var applied = _coordinator.CurrentConfig;
+        RefreshKnownVpnPrograms(snapshot.PreemptiveLock, applied.PreemptiveLock.KnownVpnExecutablePaths);
 
         ReplaceCollection(ActivePhysicalAdapters, snapshot.SpecialNetwork.ActivePhysicalAdapters);
         ReplaceCollection(ActiveVpnAdapters, snapshot.Vpn.ActiveVpnAdapters);
         ReplaceCollection(MatchedVpnProcesses, snapshot.Vpn.MatchedProcesses);
+        OnPropertyChanged(nameof(DiagnosticSummaryText));
+        UpdateDefenseSummary(applied);
     }
 
     // 同一份 config.json 的即时偏好与整页保存按提交顺序写入。
@@ -999,6 +1028,7 @@ public sealed class MainWindowViewModel : ObservableObject
             if (syncConflict)
             {
                 _savedConflictMode = _workingConfig.ConflictMode = saved.ConflictMode;
+                UpdateDefenseSummary(saved);
                 OnPropertyChanged(nameof(HasPendingChanges));
                 OnPropertyChanged(nameof(IsAutoCloseConflictMode));
                 OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
@@ -1045,21 +1075,55 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public AppConfig GetCurrentConfigSnapshot() => _coordinator.CurrentConfig.Clone();
 
+    private void ReloadRuleEditors()
+    {
+        ReplaceCollection(SpecialNetworkRules, _workingConfig.SpecialNetwork.Rules.Select(SpecialNetworkRuleEditor.FromModel));
+        ReplaceCollection(ProcessRules, _workingConfig.VpnDetection.ProcessRules.Select(VpnProcessRuleEditor.FromModel));
+        SelectedSpecialRule = SpecialNetworkRules.FirstOrDefault();
+    }
+
     public void RefreshAfterOnboardingSave()
     {
         var saved = _coordinator.CurrentConfig;
-        _workingConfig.SpecialNetwork.Rules = saved.SpecialNetwork.Rules.Select(r => r).ToList();
-        _workingConfig.PreemptiveLock.ManagedWiredAdapters = saved.PreemptiveLock.ManagedWiredAdapters.Select(a => a).ToList();
-        _workingConfig.VpnDetection.ProcessRules = saved.VpnDetection.ProcessRules.Select(p => p).ToList();
-        ReplaceCollection(SpecialNetworkRules, saved.SpecialNetwork.Rules.Select(SpecialNetworkRuleEditor.FromModel));
-        ReplaceCollection(ProcessRules, saved.VpnDetection.ProcessRules.Select(VpnProcessRuleEditor.FromModel));
-        TrackEditors(SpecialNetworkRules);
-        TrackEditors(ProcessRules);
-        SelectedSpecialRule = SpecialNetworkRules.FirstOrDefault();
-        OnPropertyChanged(nameof(HasPendingChanges));
-        OnPropertyChanged(nameof(PhysicalWiredAdapters));
-        RefreshAdapterInventory();
+        _restoringDraft = true;
+        try
+        {
+            _workingConfig.SpecialNetwork.Rules = saved.SpecialNetwork.Rules;
+            _workingConfig.PreemptiveLock.ManagedWiredAdapters = saved.PreemptiveLock.ManagedWiredAdapters;
+            _workingConfig.VpnDetection.ProcessRules = saved.VpnDetection.ProcessRules;
+            ReloadRuleEditors();
+            OnPropertyChanged(nameof(PhysicalWiredAdapters));
+            RefreshAdapterInventory();
+        }
+        finally { _restoringDraft = false; }
     }
+
+    public void DiscardPendingChanges()
+    {
+        _restoringDraft = true;
+        try
+        {
+            _workingConfig = _coordinator.CurrentConfig.Clone();
+            _savedRevision = _draftRevision;
+            _savedConflictMode = _workingConfig.ConflictMode;
+            UpdateDefenseSummary(_workingConfig);
+            ReloadRuleEditors();
+            ReplaceCollection(AutoHideRules, _workingConfig.AutoHide.CustomBlockRules.Select(AutoHideAppRuleEditor.FromModel));
+            ExcludedFullscreenProcessesText = string.Join(", ", _workingConfig.AutoHide.ExcludedFullscreenProcesses);
+            NewProcessPattern = NewProcessDisplayName = NewAutoHidePattern = NewAutoHideDisplayName = string.Empty;
+            NewProcessForceTrigger = false;
+            NewAutoHideMatchMode = default;
+            _removedVpnPaths.Clear();
+            RefreshKnownVpnPrograms(PreemptiveLock);
+            RefreshAdapterInventory();
+            _previewFloatingOpacityAction(FloatingOpacity);
+            StatusMessage = "已放弃未保存的更改";
+            // 配置实例已替换，重新读取全部属性（包括滑块、单选项和有线网卡）。
+            OnPropertyChanged(string.Empty);
+        }
+        finally { _restoringDraft = false; }
+    }
+
     public Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn) => _coordinator.ResolveWiredLinkDownAsync(closeVpn);
 
     public bool IsDarkTheme
@@ -1402,8 +1466,10 @@ public sealed class MainWindowViewModel : ObservableObject
             _savedRevision = revision;
             if (revision == _draftRevision)
                 _removedVpnPaths.Clear();
-            RefreshKnownVpnPrograms(PreemptiveLock, _coordinator.CurrentConfig.PreemptiveLock.KnownVpnExecutablePaths);
-            _savedConflictMode = _coordinator.CurrentConfig.ConflictMode;
+            var saved = _coordinator.CurrentConfig;
+            RefreshKnownVpnPrograms(PreemptiveLock, saved.PreemptiveLock.KnownVpnExecutablePaths);
+            _savedConflictMode = saved.ConflictMode;
+            UpdateDefenseSummary(saved);
             OnPropertyChanged(nameof(HasPendingChanges));
         }
         StatusMessage = result.Success ? result.Message : $"保存失败：{result.Message}";

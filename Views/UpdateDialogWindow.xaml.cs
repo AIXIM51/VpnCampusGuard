@@ -29,22 +29,28 @@ public partial class UpdateDialogWindow : Window
         Close();
     }
 
-    public void ShowAtCenter(Window? mainWindow)
+    public void ShowAtCenter(Window? anchorWindow)
     {
+        var hasVisibleAnchor = anchorWindow is { IsVisible: true, WindowState: not WindowState.Minimized };
+        if (hasVisibleAnchor && !ReferenceEquals(Owner, anchorWindow))
+            Owner = anchorWindow;
+        else if (!hasVisibleAnchor && Owner is not null)
+            Owner = null;
+
         if (!IsVisible)
         {
             var area = SystemParameters.WorkArea;
-            if (mainWindow is { IsVisible: true, WindowState: not WindowState.Minimized })
+            if (hasVisibleAnchor)
             {
-                var screen = WinForms.Screen.FromHandle(new WindowInteropHelper(mainWindow).Handle).WorkingArea;
-                var dpi = VisualTreeHelper.GetDpi(mainWindow);
+                var screen = WinForms.Screen.FromHandle(new WindowInteropHelper(anchorWindow!).Handle).WorkingArea;
+                var dpi = VisualTreeHelper.GetDpi(anchorWindow!);
                 area = new Rect(screen.Left / dpi.DpiScaleX, screen.Top / dpi.DpiScaleY,
                     screen.Width / dpi.DpiScaleX, screen.Height / dpi.DpiScaleY);
                 WindowStartupLocation = WindowStartupLocation.Manual;
                 Width = Math.Min(Width, area.Width);
                 Height = Math.Min(Height, area.Height);
-                Left = Math.Clamp(mainWindow.Left + (mainWindow.ActualWidth - Width) / 2, area.Left, area.Right - Width);
-                Top = Math.Clamp(mainWindow.Top + (mainWindow.ActualHeight - Height) / 2, area.Top, area.Bottom - Height);
+                Left = Math.Clamp(anchorWindow!.Left + (anchorWindow.ActualWidth - Width) / 2, area.Left, area.Right - Width);
+                Top = Math.Clamp(anchorWindow.Top + (anchorWindow.ActualHeight - Height) / 2, area.Top, area.Bottom - Height);
             }
             else
             {

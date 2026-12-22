@@ -46,6 +46,7 @@ public sealed class TrayIconManager : IDisposable
     private bool _disposed;
 
     public event Action? OpenMainWindowRequested;
+    public event Action? OpenSettingsRequested;
     public event Action? OpenOnboardingRequested;
     public event Action? CheckForUpdatesRequested;
     public event Action? ToggleFloatingWindowRequested;
@@ -68,7 +69,7 @@ public sealed class TrayIconManager : IDisposable
             ShowImageMargin = true
         };
 
-        _miOpenMain = new WinForms.ToolStripMenuItem("打开主面板与设置");
+        _miOpenMain = new WinForms.ToolStripMenuItem("打开主面板");
         _miOpenMain.Font = new Font(_miOpenMain.Font, FontStyle.Bold);
         _miOpenMain.Click += (_, _) => OpenMainWindowRequested?.Invoke();
         _miOnboarding = new WinForms.ToolStripMenuItem("再看一遍新手引导");
@@ -129,6 +130,7 @@ public sealed class TrayIconManager : IDisposable
         _miExit.Click += (_, _) => ExitRequested?.Invoke();
 
         _menu.Items.Add(_miOpenMain);
+        _menu.Items.Add("打开设置…", null, (_, _) => OpenSettingsRequested?.Invoke());
         _menu.Items.Add(_miOnboarding);
         _miCheckForUpdates.Click += (_, _) => CheckForUpdatesRequested?.Invoke();
         _menu.Items.Add(_miCheckForUpdates);

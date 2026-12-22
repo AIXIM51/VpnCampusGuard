@@ -18,6 +18,8 @@ internal static partial class Program
     {
         var tests = new (string Name, Func<Task> Run)[]
         {
+            ("设置草稿完整回滚并保留即时偏好", TestSettingsDraftDiscard),
+            ("诊断摘要与防线状态摘要", TestDashboardSummaries),
             ("旧配置默认开启事前锁定", TestLegacyConfig),
             ("新手引导首启判定与旧配置兼容", TestOnboardingPolicy),
             ("账本脚本原子内容与特殊字符转义", TestLedgerScript),
@@ -68,6 +70,110 @@ internal static partial class Program
         Console.WriteLine($"全部测试通过：{_passed}/{tests.Length}");
         return 0;
     }
+
+    private static Task TestDashboardSummaries()
+    {
+        var coordinator = new FakeViewModelCoordinator();
+        var model = CreateViewModel(coordinator);
+        model.ApplySnapshot(new GuardStateSnapshot
+        {
+            SpecialNetwork = new SpecialNetworkStatus
+            {
+                ActivePhysicalAdapters = [new PhysicalNetworkAdapterInfo { Name = "物理网卡" }]
+            },
+            Vpn = new VpnStatus
+            {
+                ActiveVpnAdapters = [new VirtualAdapterStatus { Name = "VPN 网卡" }],
+                MatchedProcesses = [new DetectedProcessInfo { Pid = 1, ProcessName = "vpn" }]
+            }
+        });
+        Assert(model.DiagnosticSummaryText == "高级诊断明细 · 物理网卡 1 / VPN 网卡 1 / 命中进程 1");
+        Assert(model.PreemptiveLockSummary == "事前锁定：已开启");
+        Assert(model.ConflictModeSummary == "事后兜底：自动关闭 VPN 并清理代理");
+
+        coordinator.Config.PreemptiveLock.Enabled = false;
+        coordinator.Config.ConflictMode = ConflictActionMode.AlertOnly;
+        model.ApplySnapshot(GuardStateSnapshot.CreateInitial(string.Empty, string.Empty));
+        Assert(model.PreemptiveLockSummary == "事前锁定：已关闭");
+        Assert(model.ConflictModeSummary == "事后兜底：仅置顶强提醒");
+        Assert(model.DiagnosticSummaryText == "高级诊断明细 · 物理网卡 0 / VPN 网卡 0 / 命中进程 0");
+        return Task.CompletedTask;
+    }
+
+    private static Task TestSettingsDraftDiscard()
+    {
+        var coordinator = new FakeViewModelCoordinator();
+        coordinator.Config.SpecialNetwork.Rules =
+        [
+            new SpecialNetworkRule { Id = "saved-rule", Name = "已保存网络", Enabled = true, Ssids = ["SavedWiFi"] }
+        ];
+        coordinator.Config.VpnDetection.ProcessRules =
+        [
+            new VpnProcessRule { Pattern = "savedvpn", DisplayName = "已保存 VPN", Enabled = true }
+        ];
+        coordinator.Config.AutoHide.CustomBlockRules =
+        [
+            new AutoHideAppRule { Pattern = "savedgame", DisplayName = "已保存游戏", Enabled = true }
+        ];
+        var model = CreateViewModel(coordinator);
+
+        model.SpecialNetworkEnabled = false;
+        model.SpecialNetworkRules.Single().Name = "草稿网络";
+        model.PreemptiveLockEnabled = false;
+        model.LockWifiEnabled = false;
+        model.LockWiredEnabled = false;
+        model.LockOnVpnStandby = true;
+        model.LockVpnOutboundOnCampus = false;
+        model.IsProcessPresenceMode = true;
+        model.DetectSystemProxy = false;
+        model.DetectVirtualAdapters = false;
+        model.DetectProcesses = false;
+        model.ProcessRules.Single().Pattern = "draftvpn";
+        model.HideOnFullscreenOrGame = false;
+        model.EnableCustomBlockList = false;
+        model.FullscreenScope = FullscreenHideScope.SameScreenAsFloatingWindow;
+        model.SilenceUrgentAlertsDuringAutoHide = true;
+        model.AutoHideRules.Single().Pattern = "draftgame";
+        model.ExcludedFullscreenProcessesText = "draft-exclusion";
+        model.UpdateAutoCheckOnStartup = false;
+        model.UpdateIncludePrerelease = true;
+        model.UpdateDownloadRouteMode = UpdateDownloadRouteMode.OfficialOnly;
+        model.UpdateCustomMirrorPrefix = "https://example.invalid/";
+        model.IsAlertOnlyConflictMode = true;
+        model.AddKnownVpnPrograms([Path.Combine(Path.GetTempPath(), "DraftVpn.exe")]);
+        Assert(model.HasPendingChanges);
+
+        model.FloatingVisible = false;
+        coordinator.Config.FloatingWindow.IsVisible = false;
+        model.FloatingLockedClickThrough = true;
+        coordinator.Config.FloatingWindow.IsLockedClickThrough = true;
+        model.FloatingMiniMascotMode = true;
+        coordinator.Config.FloatingWindow.MiniMascotMode = true;
+        model.MascotBubbleEnabled = false;
+        coordinator.Config.FloatingWindow.MascotBubbleEnabled = false;
+
+        model.DiscardPendingChanges();
+
+        Assert(!model.HasPendingChanges);
+        Assert(model.SpecialNetworkEnabled && model.SpecialNetworkRules.Single() is
+            { Id: "saved-rule", Name: "已保存网络", SsidsText: "SavedWiFi" });
+        Assert(model.PreemptiveLockEnabled && model.LockWifiEnabled && model.LockWiredEnabled
+            && !model.LockOnVpnStandby && model.LockVpnOutboundOnCampus);
+        Assert(model.IsTrafficTakeoverMode && model.DetectSystemProxy && model.DetectVirtualAdapters && model.DetectProcesses);
+        Assert(model.ProcessRules.Single().Pattern == "savedvpn");
+        Assert(model.HideOnFullscreenOrGame && model.EnableCustomBlockList
+            && model.FullscreenScope == FullscreenHideScope.AnyScreen && !model.SilenceUrgentAlertsDuringAutoHide);
+        Assert(model.AutoHideRules.Single().Pattern == "savedgame" && model.ExcludedFullscreenProcessesText == string.Empty);
+        Assert(model.UpdateAutoCheckOnStartup && !model.UpdateIncludePrerelease
+            && model.UpdateDownloadRouteMode == UpdateDownloadRouteMode.AutoMirrorFallback
+            && model.UpdateCustomMirrorPrefix == string.Empty);
+        Assert(model.IsAutoCloseConflictMode && !model.IsAlertOnlyConflictMode && model.KnownVpnPrograms.Count == 0);
+        Assert(!model.FloatingVisible && model.FloatingLockedClickThrough && model.FloatingMiniMascotMode && !model.MascotBubbleEnabled);
+        return Task.CompletedTask;
+    }
+
+    private static MainWindowViewModel CreateViewModel(FakeViewModelCoordinator coordinator) =>
+        new(coordinator, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { });
 
     private static Task TestLegacyConfig()
     {
@@ -485,8 +591,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.2.0");
-        Assert(AppVersionInfo.DisplayVersion == "v1.2.0");
+        Assert(AppVersionInfo.CurrentVersion == "1.3.0");
+        Assert(AppVersionInfo.DisplayVersion == "v1.3.0");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");
@@ -653,6 +759,47 @@ internal static partial class Program
         new(id, "Ethernet", "Real", up ? OperationalStatus.Up : OperationalStatus.Down, true, !up, active);
     private static string Temp() { var path = Path.Combine(Path.GetTempPath(), "VpnCampusGuard.Tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(path); return path; }
     private static void Assert(bool condition) { if (!condition) throw new InvalidOperationException("断言失败"); }
+
+    private sealed class FakeViewModelCoordinator : IGuardCoordinator
+    {
+        public AppConfig Config { get; set; } = AppConfig.CreateDefault();
+        public AppConfig CurrentConfig => Config;
+        public GuardStateSnapshot CurrentSnapshot { get; private set; } = GuardStateSnapshot.CreateInitial(string.Empty, string.Empty);
+        public string DataDirectory => string.Empty;
+        public string LogsDirectory => string.Empty;
+        public event EventHandler<GuardStateSnapshot>? StateChanged { add { } remove { } }
+        public event EventHandler<GuardLogEntry>? LogAdded { add { } remove { } }
+        public void SetFloatingWindowHandle(IntPtr hwnd) { }
+        public void RefreshAutoHideState() { }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+        public Task<GuardStateSnapshot> ForceScanNowAsync(CancellationToken cancellationToken = default) => Task.FromResult(CurrentSnapshot);
+        public Task<OperationResult> ExecuteManualCloseVpnAsync(CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
+        public Task<OperationResult> EmergencyClearSystemProxyAsync(CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
+        public void PauseMonitoring(TimeSpan duration) { }
+        public void ResumeMonitoring() { }
+        public Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default,
+            IReadOnlyCollection<string>? removedVpnPaths = null)
+        {
+            Config = newConfig.Clone();
+            return Task.FromResult(OperationResult.Ok(string.Empty));
+        }
+        public Task<OperationResult> SetAutoStartAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            Config.AutoStartEnabled = enabled;
+            return Task.FromResult(OperationResult.Ok(string.Empty));
+        }
+        public bool QueryAutoStartTaskExists() => false;
+        public CurrentNetworkProfileSnapshot CaptureCurrentPhysicalNetworks() => new();
+        public IReadOnlyList<NetworkAdapterInventoryItem> GetAllNetworkAdapters() => [];
+        public IReadOnlyList<WiredAdapterCandidate> GetPhysicalWiredAdapters() => [];
+        public Task<OperationResult> UnlockAllNetworkLocksAsync(CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
+        public Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn, CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
+        public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false) => [];
+        public IReadOnlyList<GuardLogEntry> GetRecentLogs(int maxCount = 200) => [];
+        public void ClearLogs() { }
+        public void Dispose() { }
+    }
 
     private sealed class FakeExecutor : INetworkLockExecutor
     {

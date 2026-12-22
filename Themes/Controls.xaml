@@ -1,4 +1,5 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:views="clr-namespace:VpnCampusGuard.Views"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
@@ -476,17 +477,57 @@
             <Setter.Value><ControlTemplate TargetType="Separator"><Border Background="{DynamicResource BorderDefault}" Height="1" Margin="6,4"/></ControlTemplate></Setter.Value>
         </Setter>
     </Style>
-    <Style x:Key="Workspace" TargetType="TabControl">
+    <Style x:Key="Diagnostics" TargetType="Expander">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                      Content="{TemplateBinding Header}" Cursor="Hand" Foreground="{DynamicResource TextSecondary}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Grid>
+                                        <Border x:Name="Edge" Style="{StaticResource Card}" Padding="0" Margin="0"/>
+                                        <Border Style="{StaticResource HoverLayer}" CornerRadius="10"/>
+                                        <DockPanel Margin="16,14">
+                                            <TextBlock x:Name="Arrow" DockPanel.Dock="Right" FontFamily="{DynamicResource IconFont}"
+                                                       Text="&#xE70D;" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                        </DockPanel>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Arrow" Property="Text" Value="&#xE70E;"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource FocusRing}"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="Details" Visibility="Collapsed" Margin="0,12,0,0"/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="Details" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="SettingsNavigation" TargetType="TabControl">
         <Setter Property="TabStripPlacement" Value="Left"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabControl">
                     <DockPanel>
-                        <Border Width="186" Padding="10,20,10,12" Background="{DynamicResource SurfaceBg}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource BorderSubtle}">
-                            <DockPanel>
-                                <TextBlock DockPanel.Dock="Bottom" Foreground="{DynamicResource TextMuted}" FontSize="11" Margin="12,0,0,4" Text="关闭面板后继续在托盘运行"/>
-                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
-                            </DockPanel>
+                        <Border Width="208" Padding="10,6,6,12" Background="{DynamicResource SurfaceBg}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource BorderSubtle}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" Margin="0,0,4,0"/>
+                            </ScrollViewer>
                         </Border>
                         <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" Margin="24,20,20,0"/>
                     </DockPanel>
@@ -494,22 +535,29 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style TargetType="TabItem">
+    <Style TargetType="{x:Type views:SettingsTab}">
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
         <Setter Property="Margin" Value="0,0,0,4"/>
         <Setter Property="Template">
             <Setter.Value>
-                <ControlTemplate TargetType="TabItem">
-                    <Grid Height="40">
-                        <Border x:Name="Item" CornerRadius="7" Background="{DynamicResource NoFill}"/>
-                        <Border CornerRadius="7" Style="{StaticResource HoverLayer}"/>
-                        <StackPanel x:Name="NavLabel" TextElement.Foreground="{DynamicResource TextSecondary}" Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
-                            <TextBlock Text="{TemplateBinding Tag}" FontFamily="{DynamicResource IconFont}" FontSize="16" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Grid>
+                <ControlTemplate TargetType="{x:Type views:SettingsTab}">
+                    <StackPanel>
+                        <TextBlock x:Name="Group" Text="{Binding GroupTitle, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Foreground="{DynamicResource TextMuted}" FontSize="12" FontWeight="SemiBold" Margin="13,16,0,8"/>
+                        <Grid Height="40">
+                            <Border x:Name="Item" CornerRadius="7" Background="{DynamicResource NoFill}"/>
+                            <Border CornerRadius="7" Style="{StaticResource HoverLayer}"/>
+                            <StackPanel x:Name="NavLabel" TextElement.Foreground="{DynamicResource TextSecondary}" Orientation="Horizontal" Margin="13,0" VerticalAlignment="Center">
+                                <TextBlock Text="{TemplateBinding Tag}" FontFamily="{DynamicResource IconFont}" FontSize="16" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
                     <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding GroupTitle, RelativeSource={RelativeSource TemplatedParent}}" Value="{x:Null}">
+                            <Setter TargetName="Group" Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Item" Property="Background" Value="{DynamicResource SelectedBg}"/>
                             <Setter TargetName="NavLabel" Property="TextElement.Foreground" Value="{DynamicResource Accent}"/>
@@ -519,6 +567,47 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style x:Key="ShellThemeButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+        <Setter Property="Command" Value="{Binding ToggleThemeCommand}"/>
+        <Setter Property="Content" Value="&#xE706;"/>
+        <Setter Property="ToolTip" Value="切换到浅色主题"/>
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="Margin" Value="0,0,12,0"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsLightTheme}" Value="True">
+                <Setter Property="Content" Value="&#xE708;"/>
+                <Setter Property="ToolTip" Value="切换到深色主题"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ShellStatusBadge" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource StatusSafeSubtle}"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="Padding" Value="10,4"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource ElevatedBg}"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding HasConflict}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource StatusDangerSubtle}"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ShellStatusBadgeLabel" TargetType="TextBlock">
+        <Setter Property="Text" Value="{Binding OverallStatusBadge}"/>
+        <Setter Property="Foreground" Value="{DynamicResource StatusSafe}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource StatusPaused}"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding HasConflict}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource StatusDanger}"/>
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
     <Style x:Key="Shell" TargetType="Window">
         <Setter Property="Icon" Value="pack://application:,,,/Assets/VpnCampusGuard.ico"/>
@@ -541,9 +630,8 @@
                             <Border DockPanel.Dock="Top" Background="{DynamicResource SurfaceBg}" Height="48" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderSubtle}">
                                 <DockPanel Margin="16,0,6,0">
                                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" WindowChrome.IsHitTestVisibleInChrome="True">
-                                        <Button x:Name="Onboarding" Style="{StaticResource Ghost}" Content="新手引导" Command="{Binding OpenOnboardingCommand}" ToolTip="打开新手引导" FontSize="12" Padding="10,5" Height="30" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"/>
-                                        <Button x:Name="Theme" Style="{StaticResource CaptionButton}" Command="{Binding ToggleThemeCommand}"
-                                                Visibility="Collapsed" Content="&#xE706;" ToolTip="切换到浅色主题" FontSize="16" Margin="0,0,12,0"/>
+                                        <Button x:Name="Onboarding" Style="{StaticResource Ghost}" Content="新手引导" ToolTip="打开新手引导" FontSize="12" Padding="10,5" Height="30" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"/>
+                                        <Button x:Name="Theme" Style="{StaticResource CaptionButton}" Visibility="Collapsed"/>
                                         <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Command="{x:Static SystemCommands.MinimizeWindowCommand}" ToolTip="最小化"/>
                                         <Button x:Name="Max" Style="{StaticResource CaptionButton}" Content="&#xE922;" Command="{x:Static SystemCommands.MaximizeWindowCommand}" ToolTip="最大化"/>
                                         <Button x:Name="Close" Style="{StaticResource CaptionButton}" Content="&#xE8BB;" Command="{x:Static SystemCommands.CloseWindowCommand}" ToolTip="关闭"/>
@@ -554,12 +642,12 @@
                                            SnapsToDevicePixels="True"
                                            VerticalAlignment="Center"/>
                                     <TextBlock Text="{TemplateBinding Title}" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Margin="10,0,8,0"/>
-                                    <TextBlock x:Name="VersionBadge" Text="{Binding AppVersionDisplay}" Style="{StaticResource Mono}" Visibility="Collapsed"
+                                    <TextBlock x:Name="VersionBadge" Style="{StaticResource Mono}" Visibility="Collapsed"
                                                Foreground="{DynamicResource TextMuted}" FontSize="11" Margin="0,1,14,0"/>
-                                    <Border x:Name="Badge" Background="{DynamicResource StatusSafeSubtle}" Visibility="Collapsed" CornerRadius="12" Padding="10,4" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                    <Border x:Name="Badge" Visibility="Collapsed">
                                         <StackPanel Orientation="Horizontal">
                                             <Ellipse Style="{StaticResource Pulse}" Fill="{Binding Foreground, ElementName=BadgeLabel}"/>
-                                            <TextBlock x:Name="BadgeLabel" Text="{Binding OverallStatusBadge}" Foreground="{DynamicResource StatusSafe}" FontSize="12"/>
+                                            <TextBlock x:Name="BadgeLabel"/>
                                         </StackPanel>
                                     </Border>
                                 </DockPanel>
@@ -570,10 +658,21 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="Tag" Value="Main">
                             <Setter TargetName="Onboarding" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Onboarding" Property="Command" Value="{Binding OpenOnboardingCommand}"/>
                             <Setter TargetName="Theme" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Theme" Property="Style" Value="{StaticResource ShellThemeButton}"/>
                             <Setter TargetName="VersionBadge" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="VersionBadge" Property="Text" Value="{Binding AppVersionDisplay}"/>
                             <Setter TargetName="Badge" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Badge" Property="Style" Value="{StaticResource ShellStatusBadge}"/>
+                            <Setter TargetName="BadgeLabel" Property="Style" Value="{StaticResource ShellStatusBadgeLabel}"/>
                             <Setter TargetName="Close" Property="ToolTip" Value="隐藏到系统托盘"/>
+                        </Trigger>
+                        <Trigger Property="Tag" Value="Settings">
+                            <Setter TargetName="Theme" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Theme" Property="Style" Value="{StaticResource ShellThemeButton}"/>
+                            <Setter TargetName="VersionBadge" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="VersionBadge" Property="Text" Value="{Binding AppVersionDisplay}"/>
                         </Trigger>
                         <Trigger Property="Tag" Value="Onboarding">
                             <Setter TargetName="Max" Property="Visibility" Value="Collapsed"/>
@@ -587,18 +686,6 @@
                             <Setter TargetName="Max" Property="ToolTip" Value="还原"/>
                             <Setter TargetName="Max" Property="Command" Value="{x:Static SystemCommands.RestoreWindowCommand}"/>
                         </Trigger>
-                        <DataTrigger Binding="{Binding IsLightTheme}" Value="True">
-                            <Setter TargetName="Theme" Property="Content" Value="&#xE708;"/>
-                            <Setter TargetName="Theme" Property="ToolTip" Value="切换到深色主题"/>
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding IsPaused}" Value="True">
-                            <Setter TargetName="Badge" Property="Background" Value="{DynamicResource ElevatedBg}"/>
-                            <Setter TargetName="BadgeLabel" Property="Foreground" Value="{DynamicResource StatusPaused}"/>
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding HasConflict}" Value="True">
-                            <Setter TargetName="Badge" Property="Background" Value="{DynamicResource StatusDangerSubtle}"/>
-                            <Setter TargetName="BadgeLabel" Property="Foreground" Value="{DynamicResource StatusDanger}"/>
-                        </DataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

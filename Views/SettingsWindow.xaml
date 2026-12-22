@@ -1,0 +1,538 @@
+<Window x:Class="VpnCampusGuard.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:VpnCampusGuard.Views"
+        Title="设置 · VpnCampusGuard" Tag="Settings" Style="{StaticResource Shell}"
+        Width="1060" Height="740" MinWidth="820" MinHeight="560"
+        WindowStartupLocation="CenterScreen" KeyDown="OnWindowKeyDown">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBg}" BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="0,1,0,0" Padding="22,10">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="保存并应用" Command="{Binding SaveAllConfigCommand}"/>
+                <TextBlock DockPanel.Dock="Right" Text="有未保存的更改" Margin="0,0,16,0" VerticalAlignment="Center" FontSize="12"
+                           Foreground="{DynamicResource StatusWarning}" Visibility="{Binding HasPendingChanges, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock Text="{Binding StatusMessage}" ToolTip="{Binding StatusMessage}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,16,0" Foreground="{DynamicResource TextSecondary}"/>
+            </DockPanel>
+        </Border>
+        <TabControl x:Name="Sections" Style="{StaticResource SettingsNavigation}" SelectionChanged="OnPageChanged">
+            <views:SettingsTab Section="SpecialNetwork" Header="专门网络规则" Tag="&#xE701;" GroupTitle="防护规则">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <DockPanel Margin="0,0,0,20">
+                            <Button DockPanel.Dock="Right" Content="一键提取当前连接的网络信息" Style="{StaticResource Primary}" Click="OnCaptureCurrentNetworkClick"/>
+                            <TextBlock Text="专门网络规则" Style="{StaticResource Heading}"/>
+                            <CheckBox Content="启用识别" IsChecked="{Binding SpecialNetworkEnabled}" Margin="18,0"/>
+                        </DockPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="210"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,14,14">
+                                <DockPanel>
+                                    <TextBlock Text="规则列表" DockPanel.Dock="Top" Style="{StaticResource Section}"/>
+                                    <UniformGrid DockPanel.Dock="Bottom" Columns="2" Margin="0,12,0,0">
+                                        <Button Content="新建规则" Padding="6,7" Command="{Binding AddSpecialRuleCommand}" Margin="0,0,4,0"/>
+                                        <Button Content="删除" Command="{Binding DeleteSpecialRuleCommand}" Style="{StaticResource Danger}" ToolTip="删除选中的规则"/>
+                                    </UniformGrid>
+                                    <ListBox ItemsSource="{Binding SpecialNetworkRules}" SelectedItem="{Binding SelectedSpecialRule}" MaxHeight="420">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel>
+                                                    <CheckBox IsChecked="{Binding Enabled}" Margin="0,0,8,0" ToolTip="启用这条规则"/>
+                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource CellText}"/>
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </DockPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource Card}">
+                                <StackPanel DataContext="{Binding SelectedSpecialRule}">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Style.Triggers>
+                                                <Trigger Property="DataContext" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <DockPanel>
+                                        <CheckBox DockPanel.Dock="Right" Content="启用本规则" IsChecked="{Binding Enabled}"/>
+                                        <TextBlock Text="匹配条件" Style="{StaticResource Section}" Margin="0"/>
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="任一条件命中即识别为专门网络。多个值用逗号分隔。"/>
+                                    <TextBlock Text="规则名称" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Text="Wi-Fi SSID / 配置文件名 · 支持 * 通配符" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding SsidsText, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    <TextBlock Text="IPv4 CIDR 网段 · 仅匹配真实物理网卡" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding CidrSubnetsText, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    <TextBlock Text="默认网关 IPv4" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding DefaultGatewaysText, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    <TextBlock Text="DNS 后缀" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding DnsSuffixesText, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    <TextBlock Text="内网探测 URL / IP（可选）· 仅网络变更时直连" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding IntranetProbeTarget, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    <TextBlock Text="探测超时 · 300–1500 ms" Style="{StaticResource Field}"/>
+                                    <TextBox Text="{Binding ProbeTimeoutMs, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="PreemptiveLock" Header="事前网络锁定" Tag="&#xE72E;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="事前零暴露网络锁定" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <CheckBox Content="启用事前零暴露网络锁定（主防线）" IsChecked="{Binding PreemptiveLockEnabled}"/>
+                                <TextBlock Text="防开 VPN 时误连校园网" Style="{StaticResource Section}" Margin="0,14,0,0"/>
+                                <CheckBox Content="屏蔽校园网 Wi-Fi（仅精确 Wi-Fi 名称）" IsChecked="{Binding LockWifiEnabled}" Margin="0,10,0,0"/>
+                                <CheckBox Content="禁用受管控有线网口与拔线即锁口" IsChecked="{Binding LockWiredEnabled}" Margin="0,10,0,0"/>
+                                <CheckBox Content="VPN 仅后台挂起时也提前上锁" IsChecked="{Binding LockOnVpnStandby}" Margin="0,10,0,0"/>
+                                <TextBlock Text="{Binding PreemptiveLock.SummaryText}" Style="{StaticResource Caption}" Margin="0,16,0,0"/>
+                                <TextBlock Text="{Binding SkippedWildcardSsidsText}" Foreground="{DynamicResource StatusWarning}"
+                                           FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Visibility="{Binding HasSkippedWildcardSsids, Converter={StaticResource BoolToVis}}"/>
+                                <TextBlock Text="{Binding PreemptiveLock.EmergencyScriptPath}" Style="{StaticResource Mono}" TextWrapping="Wrap" Margin="0,6,0,12"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="一键解除全部网络锁定" Command="{Binding UnlockAllNetworkLocksCommand}" Style="{StaticResource SubtleWarning}" Margin="0,0,8,0"/>
+                                    <Button Content="打开急救脚本目录" Command="{Binding OpenDataDirectoryCommand}"/>
+                                </StackPanel>
+                                <DockPanel Margin="0,18,0,0">
+                                    <Button DockPanel.Dock="Right" Content="刷新有线网卡" Command="{Binding RefreshWiredAdaptersCommand}"/>
+                                    <TextBlock Text="受管控物理有线网卡" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <DataGrid ItemsSource="{Binding PhysicalWiredAdapters}" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="180" Margin="0,8,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="130"/>
+                                        <DataGridTextColumn Header="状态" Binding="{Binding OperationalStatus}" Width="90"/>
+                                        <DataGridTemplateColumn Header="受管控" Width="70">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <CheckBox IsChecked="{Binding IsManaged, Mode=OneWay}" Click="OnManagedWiredAdapterClick" HorizontalAlignment="Center"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridCheckBoxColumn Header="已锁定" Binding="{Binding IsLockedByGuard}" Width="70"/>
+                                        <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="防连校园网时误开 VPN" Style="{StaticResource Section}"/>
+                                <CheckBox Content="连校园网时提前禁止已知 VPN 联网" IsChecked="{Binding LockVpnOutboundOnCampus}"
+                                          IsEnabled="{Binding PreemptiveLockEnabled}" Margin="0,6,0,14"/>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="从正在运行的软件选择" Click="OnPickRunningVpnFirewallProgramsClick" Margin="0,0,8,0"/>
+                                        <Button Content="手动选择 .exe 程序" Click="OnPickVpnExecutableClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="已记住的 VPN 程序" Style="{StaticResource Section}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock Text="还没有记住任何 VPN 程序。在外面开过一次 VPN，或点击上方按钮手动添加后，以后连校园网就会自动禁止它们联网。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                           Visibility="{Binding HasNoKnownVpnPrograms, Converter={StaticResource BoolToVis}}"/>
+                                <DataGrid ItemsSource="{Binding KnownVpnPrograms}" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="200" Margin="0,8,0,0">
+                                    <DataGrid.Style>
+                                        <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasNoKnownVpnPrograms}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DataGrid.Style>
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="程序" Binding="{Binding Name}" Width="140"/>
+                                        <DataGridTemplateColumn Header="路径" Width="*">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Path}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="72"/>
+                                        <DataGridTemplateColumn Width="66">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="移除" Style="{StaticResource Ghost}" Foreground="{DynamicResource StatusDanger}"
+                                                            Padding="6,4" Click="OnRemoveKnownVpnProgramClick"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="VpnDetection" Header="VPN 检测规则" Tag="&#xE83D;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="VPN 检测规则" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <RadioButton GroupName="VpnMode" Content="实际接管流量" IsChecked="{Binding IsTrafficTakeoverMode}" Margin="0,0,6,0"/>
+                                        <RadioButton GroupName="VpnMode" Content="进程启动即开启" IsChecked="{Binding IsProcessPresenceMode}"/>
+                                    </StackPanel>
+                                    <TextBlock Text="开启判定" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <TextBlock Text="选择实际接管流量时，仅有普通进程运行会显示待机。勾选强制判定的进程始终按启动即开启处理。"
+                                           Style="{StaticResource Caption}" Margin="0,8,0,16"/>
+                                <WrapPanel>
+                                    <CheckBox Content="系统代理 / PAC" IsChecked="{Binding DetectSystemProxy}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="VPN 虚拟网卡" IsChecked="{Binding DetectVirtualAdapters}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="监控进程" IsChecked="{Binding DetectProcesses}"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="从当前运行进程列表勾选添加" Style="{StaticResource Primary}" Click="OnPickRunningProcessesClick"/>
+                                    <Button DockPanel.Dock="Right" Content="补全内置预设" Command="{Binding RestoreDefaultProcessRulesCommand}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="监控进程名单" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,10,0">
+                                        <TextBlock Text="进程名或模式（如 clash*）" Style="{StaticResource Field}"/>
+                                        <TextBox Text="{Binding NewProcessPattern, UpdateSourceTrigger=PropertyChanged}" FontFamily="{DynamicResource MonoFontFamily}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="名称说明（可选）" Style="{StaticResource Field}"/>
+                                        <TextBox Text="{Binding NewProcessDisplayName, UpdateSourceTrigger=PropertyChanged}"/>
+                                    </StackPanel>
+                                    <CheckBox Grid.Column="2" IsChecked="{Binding NewProcessForceTrigger}" Content="强制按进程判定" VerticalAlignment="Bottom" Margin="14,0,14,7"/>
+                                    <Button Grid.Column="3" Content="手动添加" Command="{Binding AddManualProcessRuleCommand}" VerticalAlignment="Bottom"/>
+                                </Grid>
+                                <DataGrid ItemsSource="{Binding ProcessRules}" Height="220">
+                                    <DataGrid.Columns>
+                                        <DataGridTemplateColumn Header="启用" Width="54" SortMemberPath="Enabled">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate><CheckBox HorizontalAlignment="Center" IsChecked="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}"/></DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="匹配模式" Binding="{Binding Pattern, UpdateSourceTrigger=PropertyChanged}" Width="142" ElementStyle="{StaticResource CellData}" EditingElementStyle="{StaticResource {x:Type TextBox}}"/>
+                                        <DataGridTextColumn Header="名称说明" Binding="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" Width="*" ElementStyle="{StaticResource CellText}" MinWidth="105" EditingElementStyle="{StaticResource {x:Type TextBox}}"/>
+                                        <DataGridTemplateColumn Header="强制按进程判定" Width="116" SortMemberPath="ForceTriggerByProcess">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate><CheckBox HorizontalAlignment="Center" IsChecked="{Binding ForceTriggerByProcess, UpdateSourceTrigger=PropertyChanged}"/></DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="来源" Binding="{Binding SourceTag}" IsReadOnly="True" Width="66"/>
+                                        <DataGridTemplateColumn Width="70" Header="操作">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="移除" Style="{StaticResource Ghost}" Padding="6,4" Foreground="{DynamicResource StatusDanger}"
+                                                            Command="{Binding DataContext.RemoveProcessRuleCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <Button DockPanel.Dock="Right" Content="刷新网卡列表" Command="{Binding RefreshAdaptersCommand}"/>
+                                    <TextBlock Text="本机网卡黑白名单" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <DataGrid ItemsSource="{Binding AllNetworkAdapters}" IsReadOnly="True" Height="230">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="112" ElementStyle="{StaticResource CellText}"/>
+                                        <DataGridTextColumn Header="状态" Binding="{Binding OperationalStatus}" Width="66" ElementStyle="{StaticResource CellText}"/>
+                                        <DataGridTextColumn Header="IPv4" Binding="{Binding IPv4Summary}" Width="112" ElementStyle="{StaticResource CellData}"/>
+                                        <DataGridTextColumn Header="当前识别" Binding="{Binding EffectiveClassification}" Width="96" ElementStyle="{StaticResource CellText}"/>
+                                        <DataGridTextColumn Header="用户策略" Binding="{Binding OverrideDisplayText}" Width="116" ElementStyle="{StaticResource CellText}"/>
+                                        <DataGridTemplateColumn Header="快速标记" Width="184">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button Content="视为 VPN" Style="{StaticResource Ghost}" FontSize="12" Padding="6,4" Tag="{Binding}" Click="OnMarkAdapterVpnClick"/>
+                                                        <Button Content="忽略" Style="{StaticResource Ghost}" FontSize="12" Padding="6,4" Tag="{Binding}" Click="OnMarkAdapterIgnoreClick"/>
+                                                        <Button Content="自动" Style="{StaticResource Ghost}" FontSize="12" Padding="6,4" Tag="{Binding}" Click="OnMarkAdapterAutoClick"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*" ElementStyle="{StaticResource CellText}" MinWidth="104"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="GeneralGuard" Header="常规与守护" Tag="&#xE713;" GroupTitle="偏好设置">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="常规与守护" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <RadioButton GroupName="Conflict" Content="自动关闭 VPN 并清理代理" IsChecked="{Binding IsAutoCloseConflictMode}" Margin="0,0,6,0"/>
+                                        <RadioButton GroupName="Conflict" Content="仅置顶强提醒" IsChecked="{Binding IsAlertOnlyConflictMode}"/>
+                                    </StackPanel>
+                                    <TextBlock Text="事后兜底处置" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <TextBlock Text="仅当校园网与 VPN 仍同时生效（未被事前锁定拦住）时触发。自动关闭会清理代理并结束 VPN 进程；反复复活时改为持续置顶提醒。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,14"/>
+                                <CheckBox Content="冲突时播放提示音" IsChecked="{Binding PlayAlertSound}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="巡检与启动" Style="{StaticResource Section}"/>
+                                <DockPanel Margin="0,0,0,12">
+                                    <TextBlock Text="巡检间隔 · 1–10 秒" VerticalAlignment="Center" Width="152"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PollingIntervalSeconds, StringFormat='{}{0} s'}" Width="72" Style="{StaticResource Mono}" TextAlignment="Right"/>
+                                    <Slider Minimum="1" Maximum="10" IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding PollingIntervalSeconds}"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <TextBlock Text="防抖确认 · 300–500 ms" VerticalAlignment="Center" Width="152"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding DebounceConfirmMs, StringFormat='{}{0} ms'}" Width="72" Style="{StaticResource Mono}" TextAlignment="Right"/>
+                                    <Slider Minimum="300" Maximum="500" IsSnapToTickEnabled="True" TickFrequency="50" Value="{Binding DebounceConfirmMs}"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,6,0,0">
+                                    <Button DockPanel.Dock="Right" Command="{Binding ToggleAutoStartCommand}">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="Content" Value="开启自启"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding AutoStartEnabled}" Value="True"><Setter Property="Content" Value="关闭自启"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <StackPanel>
+                                        <TextBlock Text="开机免 UAC 静默自启 · 计划任务"/>
+                                        <TextBlock Text="{Binding AutoStartStatusText}" TextWrapping="Wrap" Style="{StaticResource Caption}" Margin="0,4,12,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <CheckBox Content="进程异常终止自动拉起（合规看门狗保活）"
+                                          IsChecked="{Binding KeepAliveWatchdogEnabled}" Margin="0,12,0,0"/>
+                                <TextBlock Text="进程意外崩溃或被系统终止时自动恢复至托盘；托盘手动退出或系统关机不复活。保存后生效。"
+                                           TextWrapping="Wrap" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <RadioButton Width="90" GroupName="Theme" Content="深色" IsChecked="{Binding IsDarkTheme}" Margin="0,0,6,0"/>
+                                    <RadioButton Width="90" GroupName="Theme" Content="浅色" IsChecked="{Binding IsLightTheme}"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="主题外观" Style="{StaticResource Section}" Margin="0,0,0,4"/>
+                                    <TextBlock Text="切换后立即保存，同步到悬浮窗和托盘。" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="打开配置目录" Command="{Binding OpenDataDirectoryCommand}" Margin="0,0,8,0"/>
+                                        <Button Content="打开日志目录" Command="{Binding OpenLogsDirectoryCommand}"/>
+                                    </StackPanel>
+                                    <TextBlock Text="本地存储" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding DataDirectoryText, StringFormat='配置目录   {0}'}" TextWrapping="Wrap" Style="{StaticResource Mono}"/>
+                                <TextBlock Text="{Binding LogsDirectoryText, StringFormat='日志目录   {0}'}" TextWrapping="Wrap" Style="{StaticResource Mono}" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="FloatingMascot" Header="悬浮窗与桌宠" Tag="&#xE8A7;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="悬浮窗与桌宠" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <Button DockPanel.Dock="Right" Content="重置到右下角" Command="{Binding ResetFloatingPositionCommand}"/>
+                                    <TextBlock Text="桌面悬浮窗" Style="{StaticResource Section}" Margin="0"/>
+                                </DockPanel>
+                                <WrapPanel>
+                                    <CheckBox Content="显示悬浮窗" IsChecked="{Binding FloatingVisible}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="锁定鼠标穿透" IsChecked="{Binding FloatingLockedClickThrough}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="迷你桌宠模式（大肥鱼）" IsChecked="{Binding FloatingMiniMascotMode}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="桌宠气泡提示" IsChecked="{Binding MascotBubbleEnabled}" Margin="0,0,24,0"/>
+                                </WrapPanel>
+                                <TextBlock Text="显示、穿透、桌宠模式与气泡提示立即保存。需要你处理时，提醒会暂时解除鼠标穿透。" Style="{StaticResource Caption}" Margin="0,8,0,4"/>
+                                <TextBlock Text="大肥鱼表情素材：可以叫我云大人 / 雾雪（CC BY-NC 4.0，仅限非商用）" Style="{StaticResource Caption}"/>
+                                <DockPanel Margin="0,10,0,0">
+                                    <TextBlock Text="不透明度" Width="152" VerticalAlignment="Center"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding FloatingOpacityPercentText}" Width="72" Style="{StaticResource Mono}" TextAlignment="Right"/>
+                                    <Slider Minimum="0.35" Maximum="1" SmallChange="0.05" LargeChange="0.1" Value="{Binding FloatingOpacity, UpdateSourceTrigger=PropertyChanged}"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="AutoHide" Header="游戏免打扰" Tag="&#xE7FC;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="游戏免打扰" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="游戏与全屏自动隐藏" Style="{StaticResource Section}"/>
+                                <CheckBox Content="玩游戏或看全屏视频时自动隐藏悬浮窗和大肥鱼"
+                                          IsChecked="{Binding HideOnFullscreenOrGame}"/>
+                                <DockPanel Margin="0,8,0,14" MaxWidth="440" HorizontalAlignment="Left">
+                                    <TextBlock Text="多屏范围" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <ComboBox MinWidth="250" ItemsSource="{Binding FullscreenScopeOptions}" DisplayMemberPath="Label"
+                                              SelectedValuePath="Value" SelectedValue="{Binding FullscreenScope}"
+                                              IsEnabled="{Binding HideOnFullscreenOrGame}"/>
+                                </DockPanel>
+                                <CheckBox Content="免打扰期间彻底静默（发生严重冲突也不弹窗打断画面）"
+                                          IsChecked="{Binding SilenceUrgentAlertsDuringAutoHide}"/>
+                                <TextBlock Text="默认遇到严重冲突或网口锁定待确认时会提醒你。开启后，免打扰期间不弹窗、不响铃；程序继续在后台守护，可在托盘和处置日志中查看情况。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+                                <CheckBox Content="启用自定义隐藏软件名单" IsChecked="{Binding EnableCustomBlockList}" Margin="0,0,0,10"/>
+                                <StackPanel IsEnabled="{Binding EnableCustomBlockList}">
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Content="从正在运行的软件选择" Click="OnPickAutoHideProcessesClick"/>
+                                        <TextBlock Text="自定义隐藏软件名单" Style="{StaticResource Section}" VerticalAlignment="Center" Margin="0"/>
+                                    </DockPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.5*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="132"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="程序名（如 GenshinImpact 或 obs*）" Style="{StaticResource Field}"/>
+                                            <TextBox Text="{Binding NewAutoHidePattern, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="程序名"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                            <TextBlock Text="备注名（可选）" Style="{StaticResource Field}"/>
+                                            <TextBox Text="{Binding NewAutoHideDisplayName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="备注名"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Margin="0,0,8,0">
+                                            <TextBlock Text="隐藏时机" Style="{StaticResource Field}"/>
+                                            <ComboBox ItemsSource="{Binding AutoHideMatchModeOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding NewAutoHideMatchMode}" AutomationProperties.Name="隐藏时机"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="3" Content="手动添加" Command="{Binding AddAutoHideRuleCommand}" VerticalAlignment="Bottom"/>
+                                    </Grid>
+                                    <DataGrid ItemsSource="{Binding AutoHideRules}" MaxHeight="180">
+                                        <DataGrid.Columns>
+                                            <DataGridTemplateColumn Header="启用" Width="54" SortMemberPath="Enabled">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate><CheckBox HorizontalAlignment="Center" IsChecked="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}"/></DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTextColumn Header="程序名" Binding="{Binding Pattern, UpdateSourceTrigger=PropertyChanged}" Width="1.3*" MinWidth="120"
+                                                                ElementStyle="{StaticResource CellData}" EditingElementStyle="{StaticResource {x:Type TextBox}}"/>
+                                            <DataGridTextColumn Header="备注名" Binding="{Binding DisplayName, UpdateSourceTrigger=PropertyChanged}" Width="*" MinWidth="90"
+                                                                ElementStyle="{StaticResource CellText}" EditingElementStyle="{StaticResource {x:Type TextBox}}"/>
+                                            <DataGridTemplateColumn Header="隐藏时机" Width="135" SortMemberPath="MatchMode">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <ComboBox ItemsSource="{Binding DataContext.AutoHideMatchModeOptions, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                                  DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                                  SelectedValue="{Binding MatchMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                  AutomationProperties.Name="隐藏时机"/>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="操作" Width="74">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <Button Content="移除" Style="{StaticResource Ghost}" Padding="6,4" Foreground="{DynamicResource StatusDanger}" CommandParameter="{Binding}"
+                                                                Command="{Binding DataContext.RemoveAutoHideRuleCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"/>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
+                                <TextBlock Text="排除白名单（这些软件全屏时不自动隐藏）" Style="{StaticResource Section}" Margin="0,14,0,4"/>
+                                <TextBlock Text="用逗号分隔程序名，例如 obs*, PowerPoint。这里仅影响全屏自动隐藏；上面的自定义名单仍然有效。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="从运行软件添加" Click="OnPickFullscreenExclusionsClick" Margin="8,0,0,0"/>
+                                    <TextBox Text="{Binding ExcludedFullscreenProcessesText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="排除白名单"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="SoftwareUpdate" Header="软件更新" Tag="&#xE895;">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,5,10">
+                        <TextBlock Text="软件更新" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="版本与下载" Style="{StaticResource Section}"/>
+                                <TextBlock Text="{Binding AppVersionDisplay, StringFormat='当前版本 {0}'}"
+                                           Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                <TextBlock Text="{Binding UpdateStatusText}" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextSecondary}"/>
+                                <WrapPanel Margin="0,10,0,12">
+                                    <Button Content="{Binding CheckForUpdatesButtonText}" Command="{Binding CheckForUpdatesCommand}" Margin="0,0,8,4"/>
+                                    <Button Content="{Binding ShowUpdateButtonText}" Command="{Binding ShowUpdateCommand}" Style="{StaticResource Primary}"
+                                            Margin="0,0,0,4" Visibility="{Binding HasAvailableUpdate, Converter={StaticResource BoolToVis}}"/>
+                                </WrapPanel>
+                                <CheckBox Content="启动后自动检查新版本" IsChecked="{Binding UpdateAutoCheckOnStartup}" Margin="0,0,0,8"/>
+                                <CheckBox Content="同时接收测试版（预发布）" IsChecked="{Binding UpdateIncludePrerelease}" Margin="0,0,0,12"/>
+                                <TextBlock Text="下载线路" Style="{StaticResource Field}"/>
+                                <ComboBox ItemsSource="{Binding UpdateDownloadRouteOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding UpdateDownloadRouteMode}" HorizontalAlignment="Left" MinWidth="270" Margin="0,0,0,10"/>
+                                <TextBlock Text="自定义加速地址（选填）" Style="{StaticResource Field}"/>
+                                <TextBox Text="{Binding UpdateCustomMirrorPrefix, UpdateSourceTrigger=PropertyChanged}" MaxLength="2048"/>
+                                <TextBlock Text="仅支持 https:// 开头，留空自动使用内置国内加速节点" Style="{StaticResource Caption}"
+                                           TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </views:SettingsTab>
+            <views:SettingsTab Section="Logs" Header="处置日志" Tag="&#xE9D5;" GroupTitle="运行记录">
+                <DockPanel Margin="0,0,5,20">
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,20">
+                        <Button DockPanel.Dock="Right" Content="清空日志列表" Style="{StaticResource Danger}" Command="{Binding ClearLogsCommand}"/>
+                        <Button DockPanel.Dock="Right" Content="打开本地日志目录" Command="{Binding OpenLogsDirectoryCommand}" Margin="0,0,8,0"/>
+                        <TextBlock Text="处置日志" Style="{StaticResource Heading}"/>
+                    </DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                        <TextBlock Text="级别" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <ComboBox Width="124" ItemsSource="{Binding LogFilterOptions}" DisplayMemberPath="Label"
+                                  SelectedValuePath="Value" SelectedValue="{Binding LogFilterSeverity}"/>
+                        <TextBlock Text="最近 200 条 · 最新置顶" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                    </DockPanel>
+                    <Border Style="{StaticResource Card}" Padding="8" Margin="0">
+                        <DataGrid ItemsSource="{Binding VisibleLogs}" IsReadOnly="True" CanUserSortColumns="False">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="时间" Binding="{Binding Timestamp, StringFormat=HH:mm:ss.fff}" Width="112" ElementStyle="{StaticResource CellData}"/>
+                                <DataGridTextColumn Header="级别" Binding="{Binding Severity}" Width="78" ElementStyle="{StaticResource CellText}"/>
+                                <DataGridTextColumn Header="分类" Binding="{Binding Category}" Width="90" ElementStyle="{StaticResource CellText}"/>
+                                <DataGridTextColumn Header="事件消息" Binding="{Binding Message}" Width="1.3*" ElementStyle="{StaticResource CellText}" MinWidth="145"/>
+                                <DataGridTextColumn Header="详细信息" Binding="{Binding Details}" Width="*" ElementStyle="{StaticResource CellData}" MinWidth="125"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+                </DockPanel>
+            </views:SettingsTab>
+        </TabControl>
+    </DockPanel>
+</Window>
