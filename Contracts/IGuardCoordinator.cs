@@ -77,7 +77,7 @@ public interface IGuardCoordinator : IDisposable
 
     Task<OperationResult> UnlockAllNetworkLocksAsync(CancellationToken cancellationToken = default);
 
-    Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn, CancellationToken cancellationToken = default);
+    Task<OperationResult> SetManualWiredIsolationAsync(bool isolated, CancellationToken cancellationToken = default);
 
     /// <summary>枚举当前运行中的去重进程列表，供前端“从当前运行进程列表勾选添加”使用。</summary>
     IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false);

@@ -280,18 +280,28 @@ public sealed class GuardCoordinator : IGuardCoordinator
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var config = Volatile.Read(ref _config);
-        var locked = CurrentSnapshot.PreemptiveLock.LockedWiredAdapters.ToDictionary(a => Guid.Parse(a.Id));
-        var managed = config.PreemptiveLock.ManagedWiredAdapters.ToDictionary(a => Guid.Parse(a.Id));
+        var isolated = CurrentSnapshot.PreemptiveLock.IsolatedWiredAdapters.ToDictionary(a => Guid.Parse(a.Id));
+        var selectedId = config.PreemptiveLock.SelectedWiredAdapterId;
         var wired = _adapters.CaptureWired(config.VpnDetection, _adapters.Capture(config.VpnDetection));
         var items = wired.ToDictionary(a => a.Id, a => new WiredAdapterCandidate(a.Id.ToString("D"), a.Name, a.Description,
             !a.AdminEnabled ? "已禁用" : a.IsUp ? "已连接" : a.MediaDisconnected || a.Status == OperationalStatus.Down
-                ? "未插线" : "链路不可用", a.IsUp, locked.ContainsKey(a.Id), managed.ContainsKey(a.Id)));
-        foreach (var (id, item) in managed)
-            items.TryAdd(id, new(item.Id, item.Name, item.Description, "已禁用或不可用", false, locked.ContainsKey(id), true));
-        foreach (var (id, item) in locked)
-            items.TryAdd(id, new(item.Id, item.Name, item.Description, "已锁定或待恢复", false, true, managed.ContainsKey(id)));
+                ? "未插线" : "链路不可用", a.IsUp, isolated.ContainsKey(a.Id),
+            string.IsNullOrWhiteSpace(selectedId) || string.Equals(selectedId, a.Id.ToString("D"), StringComparison.OrdinalIgnoreCase)));
         return items.Values.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
+
+    public Task<OperationResult> SetManualWiredIsolationAsync(bool isolated, CancellationToken cancellationToken = default) =>
+        InSessionAsync(async (session, token) =>
+        {
+            var config = Volatile.Read(ref _config);
+            var adapters = _adapters.Capture(config.VpnDetection);
+            var wired = _adapters.CaptureWired(config.VpnDetection, adapters);
+            var vpn = _detectVpn(config, adapters, token);
+            var result = await session.NetworkLock.SetManualWiredIsolationAsync(config, wired, isolated, vpn.Status.State, token)
+                .ConfigureAwait(false);
+            await ScanAsync(session, forceProbe: false, allowAutomatic: true, token).ConfigureAwait(false);
+            return result;
+        }, cancellationToken);
 
     public Task<OperationResult> UnlockAllNetworkLocksAsync(CancellationToken cancellationToken = default) =>
         InSessionAsync(async (session, token) =>
@@ -304,37 +314,6 @@ public sealed class GuardCoordinator : IGuardCoordinator
             session.Signal();
             return result;
         }, cancellationToken);
-
-    public Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn, CancellationToken cancellationToken = default)
-    {
-        // 两个界面若同时点击，过期的请求不能误处置排队的另一个网口。
-        var adapterId = CurrentSnapshot.PreemptiveLock.WiredLinkDownAdapterId;
-        if (adapterId is null)
-            return Task.FromResult(OperationResult.Fail("当前没有待确认的有线网口。"));
-        return InSessionAsync(async (session, token) =>
-        {
-            var config = Volatile.Read(ref _config);
-            var vpn = _detectVpn(config, _adapters.Capture(config.VpnDetection), token);
-            var result = await session.NetworkLock.ResolveWiredLinkDownAsync(adapterId, closeVpn ? CloseVpn : null, token)
-                .ConfigureAwait(false);
-            PublishLockChanges(session, config, vpn.Status);
-            await ScanAsync(session, forceProbe: false, allowAutomatic: true, token).ConfigureAwait(false);
-            if (closeVpn && PreemptiveNetworkLockService.IsVpnTrigger(config.PreemptiveLock, CurrentSnapshot.Vpn.State))
-                return OperationResult.Fail("VPN 仍处于触发状态，请检查 VPN 客户端和网口状态。", result.Details ?? result.Message);
-            return result;
-
-            Task<OperationResult> CloseVpn(CancellationToken ct)
-            {
-                ResetIncident(session, clearAttempts: true);
-                var proxy = _proxy.ClearSystemProxy();
-                var stopped = _terminator.Terminate(vpn.Processes, ct);
-                var detail = ActionDetails(proxy, stopped, new VpnStatus());
-                return Task.FromResult(proxy.Success && stopped.Failed.Count == 0
-                    ? OperationResult.Ok("已清理代理并结束命中的 VPN 进程。", detail)
-                    : OperationResult.Fail("VPN 关闭或代理清理未完全完成。", detail));
-            }
-        }, cancellationToken);
-    }
 
     public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false)
     {
@@ -460,7 +439,7 @@ public sealed class GuardCoordinator : IGuardCoordinator
             var remaining = TimeSpan.FromMilliseconds(config.DebounceConfirmMs) - Stopwatch.GetElapsedTime(debounceStarted);
             if (remaining <= TimeSpan.Zero || !await session.LinkWake.WaitAsync(remaining, token).ConfigureAwait(false))
                 break;
-            await MeasureLockStateAsync(session, token).ConfigureAwait(false);
+            MeasureLockState(session, token);
         }
         state = await MeasureAsync(session, forceProbe: false, token).ConfigureAwait(false);
         if (IsPaused(session))
@@ -617,7 +596,7 @@ public sealed class GuardCoordinator : IGuardCoordinator
             return PublishLocked(state.SpecialNetwork, state.Vpn.Status, status, pause,
                 status is GuardOverallStatus.Safe or GuardOverallStatus.Paused ? null : session.Incident,
                 session.NetworkLock.GetStatus(Volatile.Read(ref _config), state.Vpn.Status.State, pause.HasValue,
-                    state.SpecialNetwork.IsConnected), autoHide);
+                    state.EffectiveCampusConnected), autoHide);
         }
     }
 
@@ -727,29 +706,20 @@ public sealed class GuardCoordinator : IGuardCoordinator
         }
     }
 
-    private async Task<(AppConfig Config, IReadOnlyList<AdapterClassifier.Adapter> Adapters, VpnDetector.Detection Vpn)>
-        MeasureLockStateAsync(Session session, CancellationToken token, bool reconcile = true)
+    private (AppConfig Config, IReadOnlyList<AdapterClassifier.Adapter> Adapters, VpnDetector.Detection Vpn)
+        MeasureLockState(Session session, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         session.LinkWake.Wait(0);
-        var linkEvents = session.TakeLinkDownEvents();
         var config = Volatile.Read(ref _config);
         var adapters = _adapters.Capture(config.VpnDetection);
-        var wired = reconcile ? _adapters.CaptureWired(config.VpnDetection, adapters) : [];
         var vpn = _detectVpn(config, adapters, token);
-        if (reconcile)
-        {
-            var paused = IsPaused(session);
-            var revision = session.ObservedPauseRevision;
-            await session.NetworkLock.ReconcileAsync(config, vpn.Status.State, paused, wired, linkEvents,
-                () => PublishLockChanges(session, config, vpn.Status), token, () => CanAct(session, revision)).ConfigureAwait(false);
-        }
         return (config, adapters, vpn);
     }
 
     private async Task<Measurement> MeasureAsync(Session session, bool forceProbe, CancellationToken token, bool reconcile = true)
     {
-        var fast = await MeasureLockStateAsync(session, token, reconcile).ConfigureAwait(false);
+        var fast = MeasureLockState(session, token);
         var probe = session.SpecialNetwork.DetectAsync(fast.Config.SpecialNetwork, fast.Adapters, forceProbe, token);
         // 慢速 WLAN 查询或内网探测期间仍消费物理链路通知。探测本身只运行一次。
         while (reconcile && !probe.IsCompleted)
@@ -762,23 +732,32 @@ public sealed class GuardCoordinator : IGuardCoordinator
                 try { await link.ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 if (link.IsCompletedSuccessfully)
-                    fast = await MeasureLockStateAsync(session, token).ConfigureAwait(false);
+                    fast = MeasureLockState(session, token);
                 break;
             }
             await link.ConfigureAwait(false);
-            fast = await MeasureLockStateAsync(session, token).ConfigureAwait(false);
+            fast = MeasureLockState(session, token);
         }
         var network = await probe.ConfigureAwait(false);
+        var effectiveCampusConnected = network.IsConnected;
         if (reconcile)
         {
             token.ThrowIfCancellationRequested();
             var config = LearnVpnExecutablePaths(fast.Config, fast.Vpn);
             var paused = IsPaused(session);
             var revision = session.ObservedPauseRevision;
-            await session.NetworkLock.ReconcileFirewallAsync(config, network.IsConnected, paused, token,
+            var wired = _adapters.CaptureWired(config.VpnDetection, fast.Adapters);
+            var hasNonCampusWifi = SpecialNetworkDetector.HasNonCampusWifi(network);
+            await session.NetworkLock.ReconcileAsync(config, fast.Vpn.Status.State, paused, wired, hasNonCampusWifi, token,
+                () => CanAct(session, revision)).ConfigureAwait(false);
+            var isolated = session.NetworkLock.GetActiveIsolatedWiredIds();
+            effectiveCampusConnected = network.IsConnected
+                && !(network.MatchedAdapterIds.Count > 0
+                    && network.MatchedAdapterIds.All(id => Guid.TryParse(id, out var g) && isolated.Contains(g)));
+            await session.NetworkLock.ReconcileFirewallAsync(config, effectiveCampusConnected, paused, token,
                 () => CanAct(session, revision)).ConfigureAwait(false);
         }
-        return new(network, fast.Vpn);
+        return new(network, fast.Vpn) { EffectiveCampusConnected = effectiveCampusConnected };
     }
 
     private AppConfig LearnVpnExecutablePaths(AppConfig config, VpnDetector.Detection vpn)
@@ -807,7 +786,7 @@ public sealed class GuardCoordinator : IGuardCoordinator
         }
     }
 
-    private static bool IsConflict(Measurement state) => state.SpecialNetwork.IsConnected && state.Vpn.Status.State == VpnDetectionState.Active;
+    private static bool IsConflict(Measurement state) => state.EffectiveCampusConnected && state.Vpn.Status.State == VpnDetectionState.Active;
 
     private static IReadOnlyList<string> AdapterNames(Measurement state) =>
         Array.AsReadOnly(state.Vpn.Status.ActiveVpnAdapters.Select(a => a.Name).ToArray());
@@ -994,7 +973,8 @@ public sealed class GuardCoordinator : IGuardCoordinator
                 stopping = _stopping;
                 if (stopping.IsCompleted)
                 {
-                    session = _session ??= new Session(new PreemptiveNetworkLockService(_lockStore, _lockExecutor, _logger));
+                    session = _session ??= new Session(new PreemptiveNetworkLockService(_lockStore, _lockExecutor, _logger,
+                        restoreSystemProxy: RestoreProxyIfIdle));
                     session.Users++;
                     break;
                 }
@@ -1159,7 +1139,18 @@ public sealed class GuardCoordinator : IGuardCoordinator
         stopping.GetAwaiter().GetResult();
     }
 
-    private sealed record Measurement(SpecialNetworkStatus SpecialNetwork, VpnDetector.Detection Vpn);
+    private void RestoreProxyIfIdle()
+    {
+        if (_proxy.TryReadStatus(out var status) && status.IsEnabled)
+            _proxy.ClearSystemProxy();
+        else
+            WinInetNative.RefreshSystemProxy();
+    }
+
+    private sealed record Measurement(SpecialNetworkStatus SpecialNetwork, VpnDetector.Detection Vpn)
+    {
+        public bool EffectiveCampusConnected { get; init; }
+    }
     private sealed record TaskState(bool Enabled, string Status);
 
     private sealed class Session(PreemptiveNetworkLockService networkLock) : IDisposable

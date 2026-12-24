@@ -11,8 +11,6 @@ namespace VpnCampusGuard.ViewModels;
 /// </summary>
 public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 {
-    private const string WiredLinkDownLine = "有线网已断开并锁定网口，请确认操作";
-
     private readonly MascotStickerPool _stickerPool = new();
     private readonly DispatcherTimer _uiTickTimer;
     private GuardStateSnapshot? _lastSnapshot;
@@ -162,8 +160,8 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 
     public bool HasPreemptiveLocks => _lastSnapshot?.PreemptiveLock.HasActiveLocks == true;
     private static bool HasForwardLocks(GuardStateSnapshot snapshot) =>
-        snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0;
-    public bool WiredLinkDownPending => _lastSnapshot?.PreemptiveLock.WiredLinkDownPending == true;
+        snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0 || snapshot.PreemptiveLock.IsWiredIsolated;
+    public bool WiredSoftIsolated => _lastSnapshot?.PreemptiveLock.IsWiredIsolated == true;
     public string PreemptiveLockSummary => _lastSnapshot?.PreemptiveLock.SummaryText ?? string.Empty;
 
     public bool NetworkConnected { get; private set; }
@@ -203,7 +201,7 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
     public MascotVisualState CurrentMascotVisualState { get => _mascotVisualState; private set => SetProperty(ref _mascotVisualState, value); }
     public MascotBubbleTone CurrentMascotBubbleTone { get => _mascotBubbleTone; private set => SetProperty(ref _mascotBubbleTone, value); }
     public bool MascotBubbleForced => CurrentMascotVisualState is MascotVisualState.ConflictAlert or MascotVisualState.EscalatedAlert
-        or MascotVisualState.WiredLinkDownPending or MascotVisualState.AutoHandling;
+        or MascotVisualState.AutoHandling;
 
     public string MiniBadgeText => !IsPaused ? string.Empty : PauseBadgeText.Length == 0 ? "暂停" : PauseBadgeText;
 
@@ -217,12 +215,11 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         var previousOutcome = _lastSnapshot?.ActiveOrRecentConflict?.Outcome;
         _lastSnapshot = snapshot;
         OnPropertyChanged(nameof(HasPreemptiveLocks));
-        OnPropertyChanged(nameof(WiredLinkDownPending));
+        OnPropertyChanged(nameof(WiredSoftIsolated));
         OnPropertyChanged(nameof(PreemptiveLockSummary));
         WindowOpacity = Math.Clamp(config.FloatingWindow.Opacity, 0.35, 1.0);
         IsPaused = snapshot.IsPaused || snapshot.OverallStatus == GuardOverallStatus.Paused;
-        HasUrgentAlert = snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert
-            || snapshot.PreemptiveLock.WiredLinkDownPending;
+        HasUrgentAlert = snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert;
         ShouldShowWindow = AutoHideEvaluator.ShouldShowFloatingWindow(config.FloatingWindow.IsVisible,
             snapshot.IsAutoHiddenByApp, HasUrgentAlert, config.AutoHide.SilenceUrgentAlertsDuringAutoHide);
         bool silenceAlerts = snapshot.IsAutoHiddenByApp && config.AutoHide.SilenceUrgentAlertsDuringAutoHide;
@@ -274,13 +271,13 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         CurrentMascotVisualState = MascotPresentationPolicy.Resolve(IsPaused && !HasUrgentAlert,
             snapshot.OverallStatus == GuardOverallStatus.EscalatedAlert,
             snapshot.OverallStatus == GuardOverallStatus.ConflictAlert,
-            snapshot.PreemptiveLock.WiredLinkDownPending,
             snapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling && incident?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess,
             IsShowingAutoResult && incident?.Outcome == ConflictResolutionOutcome.AutoClosedSuccess,
             HasForwardLocks(snapshot),
             snapshot.SpecialNetwork.IsConnected,
             snapshot.Vpn.State != VpnDetectionState.Off,
-            snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied));
+            snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied),
+            snapshot.PreemptiveLock.IsWiredIsolated);
         var presentation = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText);
         CurrentMascotBubbleTone = presentation.Tone;
         RefreshMascotHoverText();
@@ -369,20 +366,6 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (snapshot.PreemptiveLock.WiredLinkDownPending)
-        {
-            HeaderStatusText = "有线网已断开并锁定网口";
-            IsAlertFlashing = ShouldShowWindow;
-            IsAlertBannerVisible = true;
-            ShowConflictActionButtons = false;
-            ShowAlertActionButtons = true;
-            ShowPreemptiveLockBar = false;
-            IsConflictForceTopmost = true;
-            AlertTitle = snapshot.PreemptiveLock.WiredLinkDownMessage ?? WiredLinkDownLine;
-            AlertDetail = "请选择关闭 VPN 并解锁网口，或保持 VPN 并解锁网口。";
-            return;
-        }
-
         // 自动关闭模式：在展示窗口期内显示处置摘要与红框提示，超时自动收起
         if (showRecentAutoHandling && incident is not null)
         {
@@ -401,7 +384,8 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 
         if (snapshot.PreemptiveLock.HasActiveLocks)
         {
-            HeaderStatusText = HasForwardLocks(snapshot) ? "校园网已前置锁定 · 安全保护中"
+            HeaderStatusText = snapshot.PreemptiveLock.IsWiredIsolated ? "有线网已软隔离 · 热点分流中"
+                : HasForwardLocks(snapshot) ? "校园网已前置锁定 · 安全保护中"
                 : snapshot.SpecialNetwork.IsConnected && snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied)
                     ? "校园网在线 · 已禁 VPN 联网" : "VPN 联网限制待确认或恢复";
             IsAlertFlashing = false;
@@ -447,13 +431,13 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
             CurrentMascotVisualState = MascotPresentationPolicy.Resolve(IsPaused && !HasUrgentAlert,
                 _lastSnapshot.OverallStatus == GuardOverallStatus.EscalatedAlert,
                 _lastSnapshot.OverallStatus == GuardOverallStatus.ConflictAlert,
-                _lastSnapshot.PreemptiveLock.WiredLinkDownPending,
                 _lastSnapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling && _lastSnapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess,
                 false,
                 HasForwardLocks(_lastSnapshot),
                 _lastSnapshot.SpecialNetwork.IsConnected,
                 _lastSnapshot.Vpn.State != VpnDetectionState.Off,
-                _lastSnapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied));
+                _lastSnapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied),
+                _lastSnapshot.PreemptiveLock.IsWiredIsolated);
             CurrentMascotBubbleTone = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText).Tone;
             IsStickerLoopForever = false;
             if (previousMascotState != CurrentMascotVisualState)
@@ -469,7 +453,7 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
     {
         var presentation = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText);
         var lines = frequentPokes && CurrentMascotVisualState is not (MascotVisualState.Paused or MascotVisualState.ConflictAlert
-            or MascotVisualState.EscalatedAlert or MascotVisualState.WiredLinkDownPending or MascotVisualState.AutoHandling)
+            or MascotVisualState.EscalatedAlert or MascotVisualState.AutoHandling)
             ? MascotPresentationPolicy.FrequentPokes : presentation.Poke;
         string line = PickMascotLine(lines.ToArray());
         StickerBurstLoopCount = IsStickerLoopForever ? 2 : 1;
@@ -510,7 +494,6 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         bool isActiveAutoHandling = snapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling
             && snapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess;
         bool alert = !IsPaused && (snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert
-            || snapshot.PreemptiveLock.WiredLinkDownPending
             || isActiveAutoHandling
             || showRecentAutoHandling);
         IsStickerLoopForever = alert;

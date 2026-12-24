@@ -233,13 +233,6 @@
                                     Margin="4,0,0,0"
                                     Click="OnPause10MinutesClick"/>
                         </UniformGrid>
-                        <UniformGrid Columns="2" Margin="0,8,0,0"
-                                     Visibility="{Binding WiredLinkDownPending, Converter={StaticResource BoolToVis}}">
-                            <Button Content="关闭 VPN 并解锁网口" Style="{StaticResource Danger}"
-                                    Padding="6,5" FontSize="11.5" Margin="0,0,4,0" Click="OnResolveCloseClick"/>
-                            <Button Content="保持 VPN 并解锁网口" Style="{StaticResource Primary}"
-                                    Padding="6,5" FontSize="11.5" Margin="4,0,0,0" Click="OnResolveKeepClick"/>
-                        </UniformGrid>
                     </StackPanel>
                 </Border>
             </StackPanel>

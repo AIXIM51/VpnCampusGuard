@@ -29,7 +29,7 @@ public partial class OnboardingWindow : Window
         Loaded += (_, _) => ClampToWorkArea();
     }
 
-    public void RefreshConfig(AppConfig config, IReadOnlyList<WiredAdapterCandidate>? adapters = null) => _viewModel.Refresh(config, adapters);
+    public void RefreshConfig(AppConfig config) => _viewModel.Refresh(config);
     public void CloseAfterCompletion() { _allowClose = true; Close(); }
     public void ForceClose() { _allowClose = true; Close(); }
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)

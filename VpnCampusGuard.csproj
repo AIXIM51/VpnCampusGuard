@@ -13,7 +13,7 @@
     <AssemblyName>VpnCampusGuard</AssemblyName>
     <RootNamespace>VpnCampusGuard</RootNamespace>
     <StartupObject>VpnCampusGuard.Program</StartupObject>
-    <VersionPrefix>1.3.2</VersionPrefix>
+    <VersionPrefix>1.3.3</VersionPrefix>
     <VersionSuffix></VersionSuffix>
     <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
     <FileVersion>$(VersionPrefix).0</FileVersion>

@@ -49,12 +49,6 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
         }
     }
 
-    private void OnManagedWiredAdapterClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.CheckBox { DataContext: WiredAdapterCandidate candidate, IsChecked: bool managed })
-            ViewModel.SetManagedWiredAdapter(candidate, managed);
-    }
-
     private void OnCaptureCurrentNetworkClick(object sender, RoutedEventArgs e)
     {
         var snapshot = ViewModel.CaptureCurrentPhysicalNetworks();

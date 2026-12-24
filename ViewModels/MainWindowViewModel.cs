@@ -87,14 +87,9 @@ public sealed class MainWindowViewModel : ObservableObject
             var result = await UnlockAllNetworkLocksAsync();
             StatusMessage = result.Message;
         });
-        ResolveWiredLinkDownCloseCommand = new AsyncRelayCommand(async () =>
+        ToggleManualWiredIsolationCommand = new AsyncRelayCommand(async () =>
         {
-            var result = await ResolveWiredLinkDownAsync(true);
-            StatusMessage = result.Message;
-        });
-        ResolveWiredLinkDownKeepCommand = new AsyncRelayCommand(async () =>
-        {
-            var result = await ResolveWiredLinkDownAsync(false);
+            var result = await _coordinator.SetManualWiredIsolationAsync(!PreemptiveLock.IsWiredIsolated);
             StatusMessage = result.Message;
         });
         ResumeMonitoringCommand = new RelayCommand(() =>
@@ -126,7 +121,6 @@ public sealed class MainWindowViewModel : ObservableObject
         });
 
         RefreshAdaptersCommand = new RelayCommand(RefreshAdapterInventory);
-        RefreshWiredAdaptersCommand = new RelayCommand(() => OnPropertyChanged(nameof(PhysicalWiredAdapters)));
         SetAdapterOverrideCommand = new RelayCommand(SetAdapterOverride);
 
         ResetFloatingPositionCommand = new RelayCommand(() =>
@@ -258,9 +252,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public bool HasPendingChanges => _draftRevision != _savedRevision || _workingConfig.ConflictMode != _savedConflictMode;
 
     public AsyncRelayCommand UnlockAllNetworkLocksCommand { get; }
-    public AsyncRelayCommand ResolveWiredLinkDownCloseCommand { get; }
-    public AsyncRelayCommand ResolveWiredLinkDownKeepCommand { get; }
-    public RelayCommand RefreshWiredAdaptersCommand { get; }
+    public AsyncRelayCommand ToggleManualWiredIsolationCommand { get; }
     public bool PreemptiveLockEnabled
     {
         get => _workingConfig.PreemptiveLock.Enabled;
@@ -1001,9 +993,13 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(LockWiredEnabled));
         OnPropertyChanged(nameof(LockOnVpnStandby));
         OnPropertyChanged(nameof(PreemptiveLock));
+        OnPropertyChanged(nameof(ManualWiredIsolationButtonText));
         OnPropertyChanged(nameof(HasSkippedWildcardSsids));
         OnPropertyChanged(nameof(SkippedWildcardSsidsText));
-        OnPropertyChanged(nameof(PhysicalWiredAdapters));
+        OnPropertyChanged(nameof(WiredAutoDetectSummary));
+        OnPropertyChanged(nameof(HasMultipleWiredAdapters));
+        OnPropertyChanged(nameof(WiredAdapterOptions));
+        OnPropertyChanged(nameof(SelectedWiredAdapterId));
         var applied = _coordinator.CurrentConfig;
         RefreshKnownVpnPrograms(snapshot.PreemptiveLock, applied.PreemptiveLock.KnownVpnExecutablePaths);
 
@@ -1064,38 +1060,45 @@ public sealed class MainWindowViewModel : ObservableObject
         });
 
     public PreemptiveLockStatus PreemptiveLock => _coordinator.CurrentSnapshot.PreemptiveLock;
+    public string ManualWiredIsolationButtonText => PreemptiveLock.IsWiredIsolated ? "恢复有线网通行" : "一键隔离有线网";
+    public string WiredAutoDetectSummary
+    {
+        get
+        {
+            var items = _coordinator.GetPhysicalWiredAdapters();
+            return items.Count switch
+            {
+                0 => "当前未检测到物理有线网口，接入后自动生效",
+                1 => $"已自动识别有线网口：{items[0].Name}（{items[0].Description}）",
+                _ => $"已检测到 {items.Count} 张物理有线网口，默认自动保护全部"
+            };
+        }
+    }
+    public bool HasMultipleWiredAdapters => _coordinator.GetPhysicalWiredAdapters().Count >= 2;
+    public IReadOnlyList<AutoHideOption<string>> WiredAdapterOptions =>
+        [
+            new(string.Empty, "自动保护全部物理有线网口（推荐）"),
+            .. _coordinator.GetPhysicalWiredAdapters().Select(a =>
+                new AutoHideOption<string>(a.Id, string.IsNullOrWhiteSpace(a.Description) ? a.Name : $"{a.Name}（{a.Description}）"))
+        ];
+    public string SelectedWiredAdapterId
+    {
+        get => _workingConfig.PreemptiveLock.SelectedWiredAdapterId ?? string.Empty;
+        set
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            if (!string.Equals(_workingConfig.PreemptiveLock.SelectedWiredAdapterId, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _workingConfig.PreemptiveLock.SelectedWiredAdapterId = normalized;
+                OnPropertyChanged();
+                MarkEdited();
+            }
+        }
+    }
     public bool HasSkippedWildcardSsids => PreemptiveLock.SkippedWildcardSsids.Count > 0;
     public string SkippedWildcardSsidsText => HasSkippedWildcardSsids
         ? $"已跳过通配符 SSID（系统 WLAN 过滤仅支持精确名称，建议补充精确 SSID）：{string.Join("、", PreemptiveLock.SkippedWildcardSsids)}"
         : string.Empty;
-
-    public IReadOnlyList<WiredAdapterCandidate> PhysicalWiredAdapters
-    {
-        get
-        {
-            var draftManaged = _workingConfig.PreemptiveLock.ManagedWiredAdapters
-                .Select(a => a.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var list = _coordinator.GetPhysicalWiredAdapters()
-                .Select(a => a with { IsManaged = draftManaged.Contains(a.Id) })
-                .ToList();
-            foreach (var configured in _workingConfig.PreemptiveLock.ManagedWiredAdapters)
-            {
-                if (!list.Any(a => string.Equals(a.Id, configured.Id, StringComparison.OrdinalIgnoreCase)))
-                    list.Add(new WiredAdapterCandidate(configured.Id, configured.Name, configured.Description, "已禁用或不可用", false, false, true));
-            }
-            return list.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        }
-    }
-    public void SetManagedWiredAdapter(WiredAdapterCandidate candidate, bool managed)
-    {
-        var list = _workingConfig.PreemptiveLock.ManagedWiredAdapters;
-        list.RemoveAll(a => string.Equals(a.Id, candidate.Id, StringComparison.OrdinalIgnoreCase));
-        if (managed)
-            list.Add(new ManagedWiredAdapterConfig { Id = candidate.Id, Name = candidate.Name, Description = candidate.Description });
-        MarkEdited();
-        OnPropertyChanged(nameof(PhysicalWiredAdapters));
-    }
 
     public Task<OperationResult> UnlockAllNetworkLocksAsync() => _coordinator.UnlockAllNetworkLocksAsync();
 
@@ -1115,10 +1118,8 @@ public sealed class MainWindowViewModel : ObservableObject
         try
         {
             _workingConfig.SpecialNetwork.Rules = saved.SpecialNetwork.Rules;
-            _workingConfig.PreemptiveLock.ManagedWiredAdapters = saved.PreemptiveLock.ManagedWiredAdapters;
             _workingConfig.VpnDetection.ProcessRules = saved.VpnDetection.ProcessRules;
             ReloadRuleEditors();
-            OnPropertyChanged(nameof(PhysicalWiredAdapters));
             RefreshAdapterInventory();
         }
         finally { _restoringDraft = false; }
@@ -1149,8 +1150,6 @@ public sealed class MainWindowViewModel : ObservableObject
         }
         finally { _restoringDraft = false; }
     }
-
-    public Task<OperationResult> ResolveWiredLinkDownAsync(bool closeVpn) => _coordinator.ResolveWiredLinkDownAsync(closeVpn);
 
     public bool IsDarkTheme
     {

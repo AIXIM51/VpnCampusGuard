@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using VpnCampusGuard.Contracts;
 
 namespace VpnCampusGuard.ViewModels;
@@ -43,43 +42,26 @@ public sealed class OnboardingViewModel : ObservableObject
     public bool IsDarkTheme => _config.ThemeMode == AppThemeMode.Dark;
     public bool IsLightTheme => _config.ThemeMode == AppThemeMode.Light;
     public bool MiniMascotMode => _config.FloatingWindow.MiniMascotMode;
-    public ObservableCollection<OnboardingWiredAdapter> WiredAdapters { get; } = new();
-    public bool NoWiredAdapters => WiredAdapters.Count == 0;
     public RelayCommand PreviousCommand { get; }
     public RelayCommand NextCommand { get; }
     public RelayCommand SkipCommand { get; }
     public event Action<bool>? AutoStartChanged;
     public event Action<AppThemeMode>? ThemeChanged;
     public event Action<bool>? MiniMascotChanged;
-    public event Action<WiredAdapterCandidate, bool>? WiredAdapterChanged;
     public event Action? CaptureNetworkRequested;
     public event Action? ManualNetworkRequested;
     public event Action? AddProcessRequested;
     public event Action? OpenDataDirectoryRequested;
 
-    public void Refresh(AppConfig config, IReadOnlyList<WiredAdapterCandidate>? adapters = null)
+    public void Refresh(AppConfig config)
     {
         _config = config;
-        if (adapters is not null)
-        {
-            var next = adapters.Select(a => (a.Id, Label: FormatWiredLabel(a), a.IsManaged)).ToArray();
-            bool same = next.Length == WiredAdapters.Count && next.Select((n, i) =>
-                string.Equals(n.Id, WiredAdapters[i].Candidate.Id, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(n.Label, WiredAdapters[i].Label, StringComparison.Ordinal)
-                && n.IsManaged == WiredAdapters[i].IsManaged).All(x => x);
-            if (!same)
-            {
-                WiredAdapters.Clear();
-                foreach (var adapter in adapters)
-                    WiredAdapters.Add(new OnboardingWiredAdapter(adapter, (item, managed) => WiredAdapterChanged?.Invoke(item, managed)));
-                OnPropertyChanged(nameof(NoWiredAdapters));
-            }
-        }
         NetworkConfigured = OnboardingPolicy.HasValidSpecialNetworkRule(config);
         NetworkStatus = NetworkConfigured ? "已记住您的校园网，随时可以开始保护" : "还没设置校园网，目前不会自动拦截哦";
         OnPropertyChanged(nameof(AutoStartEnabled)); OnPropertyChanged(nameof(IsDarkTheme));
         OnPropertyChanged(nameof(IsLightTheme)); OnPropertyChanged(nameof(MiniMascotMode));
     }
+
     public void RequestCapture() => CaptureNetworkRequested?.Invoke();
     public void RequestManual() => ManualNetworkRequested?.Invoke();
     public void RequestProcess() => AddProcessRequested?.Invoke();
@@ -87,17 +69,4 @@ public sealed class OnboardingViewModel : ObservableObject
     public void SetAutoStart(bool value) => AutoStartChanged?.Invoke(value);
     public void SetTheme(AppThemeMode value) { _config.ThemeMode = value; OnPropertyChanged(nameof(IsDarkTheme)); OnPropertyChanged(nameof(IsLightTheme)); ThemeChanged?.Invoke(value); }
     public void SetMascot(bool value) { _config.FloatingWindow.MiniMascotMode = value; OnPropertyChanged(nameof(MiniMascotMode)); MiniMascotChanged?.Invoke(value); }
-    internal static string FormatWiredLabel(WiredAdapterCandidate c) =>
-        $"{c.Name} · {c.Description} · {(c.IsLockedByGuard ? "已锁住" : c.IsUp ? "已连接" : "未插线")}";
-}
-
-public sealed class OnboardingWiredAdapter : ObservableObject
-{
-    private bool _isManaged;
-    private readonly Action<WiredAdapterCandidate, bool> _changed;
-    public OnboardingWiredAdapter(WiredAdapterCandidate candidate, Action<WiredAdapterCandidate, bool> changed)
-    { Candidate = candidate; _changed = changed; _isManaged = candidate.IsManaged; }
-    public WiredAdapterCandidate Candidate { get; }
-    public string Label => OnboardingViewModel.FormatWiredLabel(Candidate);
-    public bool IsManaged { get => _isManaged; set { if (SetProperty(ref _isManaged, value)) _changed(Candidate, value); } }
 }

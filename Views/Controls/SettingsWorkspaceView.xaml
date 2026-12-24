@@ -91,7 +91,14 @@
                                 <CheckBox Content="启用事前零暴露网络锁定（主防线）" IsChecked="{Binding PreemptiveLockEnabled}"/>
                                 <TextBlock Text="防开 VPN 时误连校园网" Style="{StaticResource Section}" Margin="0,14,0,0"/>
                                 <CheckBox Content="屏蔽校园网 Wi-Fi（仅精确 Wi-Fi 名称）" IsChecked="{Binding LockWifiEnabled}" Margin="0,10,0,0"/>
-                                <CheckBox Content="禁用受管控有线网口与拔线即锁口" IsChecked="{Binding LockWiredEnabled}" Margin="0,10,0,0"/>
+                                <CheckBox Content="自动隔离有线校园网（不断网线、不掉网页登录，开热点用 VPN 时自动切流）" IsChecked="{Binding LockWiredEnabled}" Margin="0,10,0,0"/>
+                                <TextBlock Text="{Binding WiredAutoDetectSummary}" Style="{StaticResource Caption}" Margin="24,4,0,0"/>
+                                <DockPanel Margin="24,8,0,0" MaxWidth="480" HorizontalAlignment="Left"
+                                           Visibility="{Binding HasMultipleWiredAdapters, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="目标有线网口" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <ComboBox MinWidth="320" ItemsSource="{Binding WiredAdapterOptions}" DisplayMemberPath="Label"
+                                              SelectedValuePath="Value" SelectedValue="{Binding SelectedWiredAdapterId, Mode=TwoWay}"/>
+                                </DockPanel>
                                 <CheckBox Content="VPN 仅后台挂起时也提前上锁" IsChecked="{Binding LockOnVpnStandby}" Margin="0,10,0,0"/>
                                 <TextBlock Text="{Binding PreemptiveLock.SummaryText}" Style="{StaticResource Caption}" Margin="0,16,0,0"/>
                                 <TextBlock Text="{Binding SkippedWildcardSsidsText}" Foreground="{DynamicResource StatusWarning}"
@@ -99,28 +106,10 @@
                                            Visibility="{Binding HasSkippedWildcardSsids, Converter={StaticResource BoolToVis}}"/>
                                 <TextBlock Text="{Binding PreemptiveLock.EmergencyScriptPath}" Style="{StaticResource Mono}" TextWrapping="Wrap" Margin="0,6,0,12"/>
                                 <StackPanel Orientation="Horizontal">
+                                    <Button Content="{Binding ManualWiredIsolationButtonText}" Command="{Binding ToggleManualWiredIsolationCommand}" Style="{StaticResource Primary}" Margin="0,0,8,0"/>
                                     <Button Content="一键解除全部网络锁定" Command="{Binding UnlockAllNetworkLocksCommand}" Style="{StaticResource SubtleWarning}" Margin="0,0,8,0"/>
                                     <Button Content="打开急救脚本目录" Command="{Binding OpenDataDirectoryCommand}"/>
                                 </StackPanel>
-                                <DockPanel Margin="0,18,0,0">
-                                    <Button DockPanel.Dock="Right" Content="刷新有线网卡" Command="{Binding RefreshWiredAdaptersCommand}"/>
-                                    <TextBlock Text="受管控物理有线网卡" Style="{StaticResource Section}" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <DataGrid ItemsSource="{Binding PhysicalWiredAdapters}" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="180" Margin="0,8,0,0">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="130"/>
-                                        <DataGridTextColumn Header="状态" Binding="{Binding OperationalStatus}" Width="90"/>
-                                        <DataGridTemplateColumn Header="受管控" Width="70">
-                                            <DataGridTemplateColumn.CellTemplate>
-                                                <DataTemplate>
-                                                    <CheckBox IsChecked="{Binding IsManaged, Mode=OneWay}" Click="OnManagedWiredAdapterClick" HorizontalAlignment="Center"/>
-                                                </DataTemplate>
-                                            </DataGridTemplateColumn.CellTemplate>
-                                        </DataGridTemplateColumn>
-                                        <DataGridCheckBoxColumn Header="已锁定" Binding="{Binding IsLockedByGuard}" Width="70"/>
-                                        <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
-                                    </DataGrid.Columns>
-                                </DataGrid>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">
@@ -402,7 +391,7 @@
                                 </DockPanel>
                                 <CheckBox Content="免打扰期间彻底静默（发生严重冲突也不弹窗打断画面）"
                                           IsChecked="{Binding SilenceUrgentAlertsDuringAutoHide}"/>
-                                <TextBlock Text="默认遇到严重冲突或网口锁定待确认时会提醒你。开启后，免打扰期间不弹窗、不响铃；程序继续在后台守护，可在托盘和处置日志中查看情况。"
+                                <TextBlock Text="默认遇到严重冲突时会提醒你。开启后，免打扰期间不弹窗、不响铃；程序继续在后台守护，可在托盘和处置日志中查看情况。"
                                            Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,14"/>
                                 <CheckBox Content="启用自定义隐藏软件名单" IsChecked="{Binding EnableCustomBlockList}" Margin="0,0,0,10"/>
                                 <StackPanel IsEnabled="{Binding EnableCustomBlockList}">

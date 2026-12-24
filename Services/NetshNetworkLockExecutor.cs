@@ -18,6 +18,12 @@ internal interface INetworkLockExecutor
     Task<LockCommandResult> SetWifiBlockAsync(string ssid, bool blocked, CancellationToken token);
     Task<LockCommandResult> SetWiredEnabledAsync(LockedWiredAdapterInfo adapter, bool enabled, CancellationToken token);
     Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token);
+    (bool HasV4, bool V4Auto, uint V4Metric, bool HasV6, bool V6Auto, uint V6Metric) ReadInterfaceMetric(ulong luid, uint interfaceIndex)
+        => (false, false, 0, false, false, 0);
+    Task<LockCommandResult> SetInterfaceMetricAsync(uint interfaceIndex, ulong luid, bool hasV4, bool v4Auto, uint v4Metric,
+        bool hasV6, bool v6Auto, uint v6Metric, CancellationToken token) => Task.FromResult(LockCommandResult.Ok);
+    bool FlushDnsCache() => true;
+    void RestoreSystemProxyIfNeeded() { }
 }
 
 internal sealed class NetshNetworkLockExecutor : INetworkLockExecutor
@@ -32,6 +38,48 @@ internal sealed class NetshNetworkLockExecutor : INetworkLockExecutor
         && name.StartsWith(FirewallRulePrefix, StringComparison.Ordinal)
         && name.Length == FirewallRulePrefix.Length + 16
         && name.Skip(FirewallRulePrefix.Length).All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    public (bool HasV4, bool V4Auto, uint V4Metric, bool HasV6, bool V6Auto, uint V6Metric) ReadInterfaceMetric(ulong luid, uint interfaceIndex)
+    {
+        var v4 = IpHelperNative.TryGetInterfaceMetric(luid, 2, out var v4Auto, out var v4Metric);
+        var v6 = IpHelperNative.TryGetInterfaceMetric(luid, 23, out var v6Auto, out var v6Metric);
+        return (v4, v4Auto, v4Metric, v6, v6Auto, v6Metric);
+    }
+
+    public async Task<LockCommandResult> SetInterfaceMetricAsync(uint interfaceIndex, ulong luid, bool hasV4, bool v4Auto, uint v4Metric,
+        bool hasV6, bool v6Auto, uint v6Metric, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (hasV4 && !await ApplyMetricAsync("ipv4", 2, interfaceIndex, luid, v4Auto, v4Metric, token).ConfigureAwait(false))
+            return new(LockCommandOutcome.Failed, "无法设置或校验 IPv4 接口跃点。");
+        if (hasV6 && !await ApplyMetricAsync("ipv6", 23, interfaceIndex, luid, v6Auto, v6Metric, token).ConfigureAwait(false))
+            return new(LockCommandOutcome.Failed, "无法设置或校验 IPv6 接口跃点。");
+        return LockCommandResult.Ok;
+    }
+
+    private static async Task<bool> ApplyMetricAsync(string familyName, ushort family, uint interfaceIndex, ulong luid,
+        bool automatic, uint metric, CancellationToken token)
+    {
+        if (IpHelperNative.TrySetInterfaceMetric(luid, family, automatic, metric))
+            return true;
+        if (interfaceIndex == 0)
+            return false;
+        var metricArg = automatic || metric == 0 ? "metric=automatic" : $"metric={metric}";
+        var run = await HiddenProcess.RunAsync(NetshPath,
+            ["interface", familyName, "set", "interface", $"interface={interfaceIndex}", metricArg], 2500, token)
+            .ConfigureAwait(false);
+        if (!run.Success)
+            return false;
+        return IpHelperNative.TryGetInterfaceMetric(luid, family, out var readAuto, out var readMetric)
+            && readAuto == automatic && (automatic || readMetric == metric);
+    }
+
+    public bool FlushDnsCache() => DnsNative.FlushResolverCache();
+
+    public void RestoreSystemProxyIfNeeded()
+    {
+        try { WinInetNative.RefreshSystemProxy(); } catch { }
+    }
 
     public async Task<LockCommandResult> SetFirewallBlockAsync(string ruleName, string executablePath, bool blocked, CancellationToken token)
     {

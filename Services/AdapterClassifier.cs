@@ -30,7 +30,8 @@ internal sealed class AdapterClassifier
     }
 
     internal sealed record WiredAdapter(Guid Id, string Name, string Description, OperationalStatus Status,
-        bool AdminEnabled, bool MediaDisconnected, bool HasUsableNetwork, bool IpStateKnown = true)
+        bool AdminEnabled, bool MediaDisconnected, bool HasUsableNetwork, bool IpStateKnown = true,
+        ulong Luid = 0, uint Index = 0)
     {
         public bool IsUp => Status == OperationalStatus.Up && !MediaDisconnected;
         public bool IsActive => IsUp && HasUsableNetwork;
@@ -49,7 +50,7 @@ internal sealed class AdapterClassifier
                 ipAdapters.TryGetValue(row.Id, out var adapter);
                 return new WiredAdapter(row.Id, row.Name, row.Description, row.Status, row.AdminEnabled,
                     row.MediaDisconnected, adapter?.IPv4.Count > 0 || HasGateway(adapter?.Properties),
-                    adapter?.Properties is not null);
+                    adapter?.Properties is not null, row.Luid, row.Index);
             }).ToArray();
     }
 

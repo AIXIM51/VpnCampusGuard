@@ -19,14 +19,10 @@ public partial class FloatingStatusCard : WpfUserControl
     public event RoutedEventHandler? CloseVpnNowRequested;
     public event RoutedEventHandler? PauseRequested;
     public event RoutedEventHandler? DismissRequested;
-    public event RoutedEventHandler? ResolveCloseRequested;
-    public event RoutedEventHandler? ResolveKeepRequested;
     public event RoutedEventHandler? UnlockNetworkRequested;
 
     private void OnCloseVpnNowClick(object sender, RoutedEventArgs e) => CloseVpnNowRequested?.Invoke(this, e);
     private void OnPause10MinutesClick(object sender, RoutedEventArgs e) => PauseRequested?.Invoke(this, e);
     private void OnDismissClick(object sender, RoutedEventArgs e) => DismissRequested?.Invoke(this, e);
-    private void OnResolveCloseClick(object sender, RoutedEventArgs e) => ResolveCloseRequested?.Invoke(this, e);
-    private void OnResolveKeepClick(object sender, RoutedEventArgs e) => ResolveKeepRequested?.Invoke(this, e);
     private void OnUnlockNetworkClick(object sender, RoutedEventArgs e) => UnlockNetworkRequested?.Invoke(this, e);
 }

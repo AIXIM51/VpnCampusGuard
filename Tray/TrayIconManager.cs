@@ -36,6 +36,7 @@ public sealed class TrayIconManager : IDisposable
     private readonly WinForms.ToolStripMenuItem _miResume;
     private readonly WinForms.ToolStripMenuItem _miEmergencyClearProxy;
     private readonly WinForms.ToolStripMenuItem _miEmergencyUnlockNetwork;
+    private readonly WinForms.ToolStripMenuItem _miToggleWiredIsolation;
     private readonly WinForms.ToolStripMenuItem _miAutoStart;
     private readonly WinForms.ToolStripMenuItem _miExit;
     private readonly WinForms.ToolStripMenuItem _dark = new("深色");
@@ -58,6 +59,7 @@ public sealed class TrayIconManager : IDisposable
     public event Action? ResumeMonitoringRequested;
     public event Action? EmergencyClearProxyRequested;
     public event Action? EmergencyUnlockNetworkRequested;
+    public event Action<bool>? ToggleManualWiredIsolationRequested;
     public event Action<bool>? AutoStartToggleRequested;
     public event Action? ExitRequested;
     public event Action<AppThemeMode>? ThemeChangeRequested;
@@ -119,6 +121,8 @@ public sealed class TrayIconManager : IDisposable
         _miEmergencyClearProxy.Click += (_, _) => EmergencyClearProxyRequested?.Invoke();
         _miEmergencyUnlockNetwork = new WinForms.ToolStripMenuItem("急救：一键解除全部网络锁定");
         _miEmergencyUnlockNetwork.Click += (_, _) => EmergencyUnlockNetworkRequested?.Invoke();
+        _miToggleWiredIsolation = new WinForms.ToolStripMenuItem("一键隔离有线网");
+        _miToggleWiredIsolation.Click += (_, _) => ToggleManualWiredIsolationRequested?.Invoke(!_miToggleWiredIsolation.Checked);
 
         _miAutoStart = new WinForms.ToolStripMenuItem("开机免弹窗自动启动")
         {
@@ -150,6 +154,7 @@ public sealed class TrayIconManager : IDisposable
         _menu.Items.Add(new WinForms.ToolStripSeparator());
         _menu.Items.Add(_miEmergencyClearProxy);
         _menu.Items.Add(_miEmergencyUnlockNetwork);
+        _menu.Items.Add(_miToggleWiredIsolation);
         _menu.Items.Add(_miAutoStart);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
         _menu.Items.Add(_miExit);
@@ -191,9 +196,11 @@ public sealed class TrayIconManager : IDisposable
         _miResume.Enabled = snapshot.IsPaused;
         _miAutoStart.Checked = snapshot.AutoStartScheduledTaskEnabled;
         _miEmergencyUnlockNetwork.Text = snapshot.PreemptiveLock.HasActiveLocks
-            ? $"急救：解除全部网络锁定（{snapshot.PreemptiveLock.LockedSsids.Count + snapshot.PreemptiveLock.LockedWiredAdapters.Count + snapshot.PreemptiveLock.LockedFirewallRules.Count}）"
+            ? $"急救：解除全部网络锁定（{snapshot.PreemptiveLock.LockedSsids.Count + snapshot.PreemptiveLock.LockedWiredAdapters.Count + snapshot.PreemptiveLock.IsolatedWiredAdapters.Count + snapshot.PreemptiveLock.LockedFirewallRules.Count}）"
             : "急救：一键解除全部网络锁定";
         _miEmergencyUnlockNetwork.Enabled = true;
+        _miToggleWiredIsolation.Checked = snapshot.PreemptiveLock.IsWiredIsolated;
+        _miToggleWiredIsolation.Text = _miToggleWiredIsolation.Checked ? "恢复有线网通行" : "一键隔离有线网";
 
         _notifyIcon.Text = BuildTooltip(snapshot);
     }
@@ -232,11 +239,6 @@ public sealed class TrayIconManager : IDisposable
             return TrayVisualState.Paused;
         }
 
-        if (snapshot.PreemptiveLock.WiredLinkDownPending)
-        {
-            return TrayVisualState.Warning;
-        }
-
         return snapshot.OverallStatus switch
         {
             GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert => TrayVisualState.Danger,
@@ -271,14 +273,14 @@ public sealed class TrayIconManager : IDisposable
         bool isConflictAlert = snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert;
         if (!isConflictAlert)
         {
-            if (snapshot.PreemptiveLock.WiredLinkDownPending)
-                statusLine = "有线网断开 · 待确认";
+            if (snapshot.PreemptiveLock.IsWiredIsolated)
+                statusLine = "有线网已软隔离 · 热点分流";
             else if (snapshot.IsAutoHiddenByApp)
                 statusLine = string.IsNullOrWhiteSpace(snapshot.AutoHideMatchedApp)
                     ? "免打扰隐藏中"
                     : $"免打扰隐藏中 · {snapshot.AutoHideMatchedApp}";
             else if (snapshot.PreemptiveLock.HasActiveLocks && !snapshot.IsPaused && snapshot.OverallStatus == GuardOverallStatus.Safe)
-                statusLine = snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0
+                statusLine = snapshot.PreemptiveLock.IsWiredIsolated || snapshot.PreemptiveLock.LockedSsids.Count > 0 || snapshot.PreemptiveLock.LockedWiredAdapters.Count > 0
                     ? "校园网已前置锁定"
                     : snapshot.SpecialNetwork.IsConnected && snapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied)
                         ? "校园网在线 · 已禁 VPN 联网" : "VPN 联网限制待确认或恢复";

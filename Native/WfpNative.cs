@@ -21,6 +21,8 @@ internal sealed record WfpBlockResult(WfpBlockOutcome Outcome, string Executable
 
 internal sealed record WfpBlockedEntry(string RuleName, string ExecutablePath, DateTimeOffset LockedAt,
     ulong FilterIdV4, ulong FilterIdV6);
+internal sealed record WfpIsolatedInterface(Guid AdapterId, ulong InterfaceLuid, uint InterfaceIndex, string AdapterName,
+    IReadOnlyList<ulong> FilterIds);
 
 internal interface IWfpOutboundBlocker : IDisposable
 {
@@ -28,6 +30,12 @@ internal interface IWfpOutboundBlocker : IDisposable
     bool Remove(string executablePath);
     void ClearAndClose();
     IReadOnlyList<WfpBlockedEntry> Entries { get; }
+    IReadOnlyList<WfpIsolatedInterface> IsolatedInterfaces => Array.Empty<WfpIsolatedInterface>();
+    bool AddInterfaceIsolation(Guid adapterId, ulong interfaceLuid, uint interfaceIndex, string adapterName) => false;
+    bool RemoveInterfaceIsolation(Guid adapterId) => true;
+    void ClearInterfaceIsolations() { }
+    void ClearAppBlocks() => ClearAndClose();
+    void ClearAllAndClose() => ClearAndClose();
 }
 
 internal sealed class WfpNative : IWfpOutboundBlocker
@@ -36,15 +44,29 @@ internal sealed class WfpNative : IWfpOutboundBlocker
     internal const uint FwpMatchEqual = 0;
     internal const uint FwpByteBlobType = 12;
     internal const uint FwpUint8 = 1;
+    internal const uint FwpUint16 = 2;
+    internal const uint FwpUint64 = 4;
     internal const uint FwpActionBlock = 0x00001001;
+    internal const uint FwpActionPermit = 0x00001002;
     internal const uint RpcCAuthnWinnt = 10;
     internal const uint FwpEFilterNotFound = 0x80320003;
 
     internal static readonly Guid AleAuthConnectV4 = new("c38d57d1-05a7-4c33-904f-7fbceee60e82");
     internal static readonly Guid AleAuthConnectV6 = new("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
     internal static readonly Guid ConditionAleAppId = new("d78e1e87-8644-4ea5-9437-d809ecefc971");
+    internal static readonly Guid ConditionIpLocalInterface = new("4cd62a49-59c3-4969-b7f3-bda5d32890a4");
+    internal static readonly Guid ConditionIpProtocol = new("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
+    internal static readonly Guid ConditionIpLocalPort = new("0c1ba1af-5765-453f-af22-a8f791ac775b");
+    internal static readonly Guid ConditionIpRemotePort = new("c35a604d-d22b-4e1a-91b4-68f674ee674b");
+    private static readonly Guid[] IsolationLayers = [
+        new("c38d57d1-05a7-4c33-904f-7fbceee60e82"), new("4a72393b-319f-44bc-84c3-ba54dcb3b6b4"),
+        new("e1cd9fe7-f4b5-4273-96c0-592e487b8650"), new("a3b42c97-9f04-4672-b87e-cee9c483257f"),
+        new("09e61aea-d214-46e2-9b21-b26b0b2f28c8"), new("e1735bde-013f-4655-b351-a49e15762df0"),
+        new("5926dfc8-e3cf-4426-a283-dc393f5d0f9d"), new("634a869f-fc23-4b90-b0c1-bf620a36ae6f")];
+    private static readonly Guid[] DhcpLayers = [IsolationLayers[0], IsolationLayers[2], IsolationLayers[4], IsolationLayers[6]];
     // 每个动态会话使用独立子层键，避免多实例并存时 FWP_E_ALREADY_EXISTS。
     private readonly Guid DynamicSubLayerKey = Guid.NewGuid();
+    private readonly Guid InterfaceSubLayerKey = Guid.NewGuid();
 
     internal const int FwpmDisplayDataSize = 16;
     internal const int FwpByteBlobSize = 16;
@@ -61,13 +83,16 @@ internal sealed class WfpNative : IWfpOutboundBlocker
 
     private readonly object _sync = new();
     private readonly Dictionary<string, WfpBlockedEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, WfpIsolatedInterface> _isolated = [];
     private SafeFwpmEngineHandle? _engine;
     private bool _disposed;
+    internal string? LastError { get; private set; }
 
     public IReadOnlyList<WfpBlockedEntry> Entries
     {
         get { lock (_sync) return _entries.Values.ToArray(); }
     }
+    public IReadOnlyList<WfpIsolatedInterface> IsolatedInterfaces { get { lock (_sync) return _isolated.Values.ToArray(); } }
 
     public WfpBlockResult Add(string executablePath, string ruleName)
     {
@@ -101,7 +126,7 @@ internal sealed class WfpNative : IWfpOutboundBlocker
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ExternalException
                 or InvalidOperationException)
             {
-                if (_entries.Count == 0)
+                if (_entries.Count == 0 && _isolated.Count == 0)
                 {
                     _engine?.Dispose();
                     _engine = null;
@@ -154,7 +179,7 @@ internal sealed class WfpNative : IWfpOutboundBlocker
             if (success)
             {
                 _entries.Remove(normalized);
-                if (_entries.Count == 0)
+                if (_entries.Count == 0 && _isolated.Count == 0)
                 {
                     _engine?.Dispose();
                     _engine = null;
@@ -169,6 +194,10 @@ internal sealed class WfpNative : IWfpOutboundBlocker
         lock (_sync)
         {
             if (_engine is { IsInvalid: false })
+                foreach (var isolated in _isolated.Values.ToArray())
+                    foreach (var id in isolated.FilterIds)
+                        DeleteFilter(id);
+            if (_engine is { IsInvalid: false })
             {
                 foreach (var entry in _entries.Values.ToArray())
                 {
@@ -177,6 +206,7 @@ internal sealed class WfpNative : IWfpOutboundBlocker
                 }
             }
             _entries.Clear();
+            _isolated.Clear();
             _engine?.Dispose();
             _engine = null;
         }
@@ -197,10 +227,12 @@ internal sealed class WfpNative : IWfpOutboundBlocker
     {
         if (_engine is { IsInvalid: false })
             return;
-        var displayName = Marshal.StringToHGlobalUni("VpnCampusGuard WFP dynamic session");
-        var displayDescription = Marshal.StringToHGlobalUni("Dynamic outbound VPN block filters");
+        IntPtr displayName = IntPtr.Zero;
+        IntPtr displayDescription = IntPtr.Zero;
         try
         {
+            displayName = Marshal.StringToHGlobalUni("VpnCampusGuard WFP dynamic session");
+            displayDescription = Marshal.StringToHGlobalUni("Dynamic outbound VPN block and wired soft-isolation filters");
             var session = new FWPM_SESSION0
             {
                 DisplayData = new FWPM_DISPLAY_DATA0 { Name = displayName, Description = displayDescription },
@@ -217,6 +249,9 @@ internal sealed class WfpNative : IWfpOutboundBlocker
                     Weight = 0xFFFF
                 };
                 Check(FwpmSubLayerAdd0(_engine, ref subLayer, IntPtr.Zero), "FwpmSubLayerAdd0");
+                subLayer.SubLayerKey = InterfaceSubLayerKey;
+                subLayer.Weight = 0xFFFE;
+                Check(FwpmSubLayerAdd0(_engine, ref subLayer, IntPtr.Zero), "FwpmSubLayerAdd0(interface)");
             }
             catch
             {
@@ -227,19 +262,22 @@ internal sealed class WfpNative : IWfpOutboundBlocker
         }
         finally
         {
-            Marshal.FreeHGlobal(displayDescription);
-            Marshal.FreeHGlobal(displayName);
+            if (displayDescription != IntPtr.Zero) Marshal.FreeHGlobal(displayDescription);
+            if (displayName != IntPtr.Zero) Marshal.FreeHGlobal(displayName);
         }
     }
 
     private (ulong V4, ulong V6) AddFilters(IntPtr appId, string path)
     {
-        var conditionMemory = Marshal.AllocHGlobal(Marshal.SizeOf<FWPM_FILTER_CONDITION0>());
-        var filterName = Marshal.StringToHGlobalUni("VpnCampusGuard WFP outbound block");
-        var filterDescription = Marshal.StringToHGlobalUni(path);
+        IntPtr conditionMemory = IntPtr.Zero;
+        IntPtr filterName = IntPtr.Zero;
+        IntPtr filterDescription = IntPtr.Zero;
         var began = false;
         try
         {
+            conditionMemory = Marshal.AllocHGlobal(Marshal.SizeOf<FWPM_FILTER_CONDITION0>());
+            filterName = Marshal.StringToHGlobalUni("VpnCampusGuard WFP outbound block");
+            filterDescription = Marshal.StringToHGlobalUni(path);
             var condition = new FWPM_FILTER_CONDITION0
             {
                 FieldKey = ConditionAleAppId,
@@ -265,9 +303,9 @@ internal sealed class WfpNative : IWfpOutboundBlocker
         }
         finally
         {
-            Marshal.FreeHGlobal(filterDescription);
-            Marshal.FreeHGlobal(filterName);
-            Marshal.FreeHGlobal(conditionMemory);
+            if (filterDescription != IntPtr.Zero) Marshal.FreeHGlobal(filterDescription);
+            if (filterName != IntPtr.Zero) Marshal.FreeHGlobal(filterName);
+            if (conditionMemory != IntPtr.Zero) Marshal.FreeHGlobal(conditionMemory);
         }
     }
 
@@ -294,6 +332,147 @@ internal sealed class WfpNative : IWfpOutboundBlocker
             return true;
         var status = FwpmFilterDeleteById0(_engine!, id);
         return status == 0 || status == FwpEFilterNotFound;
+    }
+
+    public bool AddInterfaceIsolation(Guid adapterId, ulong interfaceLuid, uint interfaceIndex, string adapterName)
+    {
+        if (adapterId == Guid.Empty || interfaceLuid == 0)
+            return false;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_isolated.ContainsKey(adapterId)) return true;
+            var allocated = new List<IntPtr>();
+            var ids = new List<ulong>();
+            var began = false;
+            try
+            {
+                EnsureEngine();
+                var blockName = Marshal.StringToHGlobalUni("VpnCampusGuard wired soft-isolation block");
+                allocated.Add(blockName);
+                var dhcpName = Marshal.StringToHGlobalUni("VpnCampusGuard wired soft-isolation DHCP permit");
+                allocated.Add(dhcpName);
+                var description = Marshal.StringToHGlobalUni(string.IsNullOrWhiteSpace(adapterName) ? adapterId.ToString("D") : adapterName);
+                allocated.Add(description);
+                var luidMemory = Marshal.AllocHGlobal(sizeof(ulong));
+                allocated.Add(luidMemory);
+                Marshal.WriteInt64(luidMemory, unchecked((long)interfaceLuid));
+
+                var conditionSize = Marshal.SizeOf<FWPM_FILTER_CONDITION0>();
+                var blockCondition = Marshal.AllocHGlobal(conditionSize);
+                allocated.Add(blockCondition);
+                Marshal.StructureToPtr(Condition(ConditionIpLocalInterface, FwpUint64, luidMemory), blockCondition, false);
+
+                var dhcpConditions = Marshal.AllocHGlobal(conditionSize * 4);
+                allocated.Add(dhcpConditions);
+                Marshal.StructureToPtr(Condition(ConditionIpLocalInterface, FwpUint64, luidMemory), dhcpConditions, false);
+                Marshal.StructureToPtr(Condition(ConditionIpProtocol, FwpUint8, (IntPtr)17), IntPtr.Add(dhcpConditions, conditionSize), false);
+                Marshal.StructureToPtr(Condition(ConditionIpLocalPort, FwpUint16, (IntPtr)68), IntPtr.Add(dhcpConditions, conditionSize * 2), false);
+                Marshal.StructureToPtr(Condition(ConditionIpRemotePort, FwpUint16, (IntPtr)67), IntPtr.Add(dhcpConditions, conditionSize * 3), false);
+
+                Check(FwpmTransactionBegin0(_engine!, 0), "FwpmTransactionBegin0(interface)");
+                began = true;
+                foreach (var layer in IsolationLayers)
+                {
+                    AddInterfaceFilter(layer, blockCondition, 1, FwpActionBlock, 10, blockName, description, out var id);
+                    ids.Add(id);
+                }
+                foreach (var layer in DhcpLayers)
+                {
+                    AddInterfaceFilter(layer, dhcpConditions, 4, FwpActionPermit, 15, dhcpName, description, out var id);
+                    ids.Add(id);
+                }
+                Check(FwpmTransactionCommit0(_engine!), "FwpmTransactionCommit0(interface)");
+                began = false;
+                _isolated[adapterId] = new(adapterId, interfaceLuid, interfaceIndex, adapterName, ids);
+                LastError = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                if (began && _engine is { IsInvalid: false })
+                    FwpmTransactionAbort0(_engine);
+                if (_entries.Count == 0 && _isolated.Count == 0) { _engine?.Dispose(); _engine = null; }
+                return false;
+            }
+            finally { foreach (var ptr in allocated) if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr); }
+        }
+    }
+
+    public bool RemoveInterfaceIsolation(Guid adapterId)
+    {
+        lock (_sync)
+        {
+            if (!_isolated.TryGetValue(adapterId, out var entry)) return true;
+            var ok = true;
+            if (_engine is { IsInvalid: false })
+            {
+                var began = false;
+                try
+                {
+                    Check(FwpmTransactionBegin0(_engine, 0), "FwpmTransactionBegin0(remove-interface)");
+                    began = true;
+                    foreach (var id in entry.FilterIds)
+                        ok &= DeleteFilter(id);
+                    if (ok)
+                    {
+                        Check(FwpmTransactionCommit0(_engine), "FwpmTransactionCommit0(remove-interface)");
+                        began = false;
+                    }
+                    else
+                    {
+                        FwpmTransactionAbort0(_engine);
+                        began = false;
+                    }
+                }
+                catch
+                {
+                    if (began) FwpmTransactionAbort0(_engine);
+                    ok = false;
+                }
+            }
+            if (ok) _isolated.Remove(adapterId);
+            if (_entries.Count == 0 && _isolated.Count == 0) { _engine?.Dispose(); _engine = null; }
+            return ok;
+        }
+    }
+
+    public void ClearInterfaceIsolations()
+    {
+        foreach (var id in IsolatedInterfaces.Select(x => x.AdapterId).ToArray()) RemoveInterfaceIsolation(id);
+    }
+
+    public void ClearAppBlocks()
+    {
+        lock (_sync)
+        {
+            if (_engine is { IsInvalid: false })
+                foreach (var entry in _entries.Values.ToArray()) { DeleteFilter(entry.FilterIdV4); DeleteFilter(entry.FilterIdV6); }
+            _entries.Clear();
+            if (_isolated.Count == 0) { _engine?.Dispose(); _engine = null; }
+        }
+    }
+
+    public void ClearAllAndClose() => ClearAndClose();
+
+    private static FWPM_FILTER_CONDITION0 Condition(Guid key, uint type, IntPtr value) => new()
+    {
+        FieldKey = key, MatchType = FwpMatchEqual, ConditionValue = new FWP_CONDITION_VALUE0 { Type = type, Value = value }
+    };
+
+    private void AddInterfaceFilter(Guid layer, IntPtr conditions, uint conditionCount, uint action, byte weight,
+        IntPtr name, IntPtr description, out ulong id)
+    {
+        var filter = new FWPM_FILTER0
+        {
+            FilterKey = Guid.NewGuid(),
+            DisplayData = new FWPM_DISPLAY_DATA0 { Name = name, Description = description },
+            LayerKey = layer, SubLayerKey = InterfaceSubLayerKey,
+            Weight = new FWP_VALUE0 { Type = FwpUint8, Value = weight }, NumFilterConditions = conditionCount,
+            FilterCondition = conditions, Action = new FWPM_ACTION0 { Type = action }, Reserved = IntPtr.Zero
+        };
+        Check(FwpmFilterAdd0(_engine!, ref filter, IntPtr.Zero, out id), $"FwpmFilterAdd0(layer={layer},action=0x{action:X},conds={conditionCount})");
     }
 
     private static void Check(uint status, string operation)
@@ -388,7 +567,7 @@ internal sealed class WfpNative : IWfpOutboundBlocker
         [FieldOffset(128)] public FWPM_ACTION0 Action;
         [FieldOffset(152)] public ulong RawContext;
         [FieldOffset(152)] public Guid ProviderContextKey;
-        [FieldOffset(168)] public ulong Reserved;
+        [FieldOffset(168)] public IntPtr Reserved;
         [FieldOffset(176)] public ulong FilterId;
         [FieldOffset(184)] public FWP_VALUE0 EffectiveWeight;
     }

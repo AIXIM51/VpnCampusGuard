@@ -295,8 +295,6 @@ public partial class App : WpfApplication
 
         _floatingWindow.OpenMainWindowRequested += ShowOverview;
         _floatingWindow.CloseVpnNowRequested += () => _ = HandleManualCloseVpnAsync();
-        _floatingWindow.ResolveWiredCloseRequested += () => _ = HandleResolveWiredLinkDownAsync(true);
-        _floatingWindow.ResolveWiredKeepRequested += () => _ = HandleResolveWiredLinkDownAsync(false);
         _floatingWindow.UnlockNetworkRequested += () => _ = HandleEmergencyUnlockNetworkAsync();
         _floatingWindow.PauseMonitoringRequested += duration => _coordinator.PauseMonitoring(duration);
         _floatingWindow.CustomPositionChanged += (left, top) => _ = UpdatePreferenceAsync(cfg =>
@@ -337,6 +335,7 @@ public partial class App : WpfApplication
         _trayIconManager.ResumeMonitoringRequested += () => _coordinator.ResumeMonitoring();
         _trayIconManager.EmergencyClearProxyRequested += () => _ = HandleEmergencyClearProxyAsync();
         _trayIconManager.EmergencyUnlockNetworkRequested += () => _ = HandleEmergencyUnlockNetworkAsync();
+        _trayIconManager.ToggleManualWiredIsolationRequested += isolated => _ = HandleManualWiredIsolationAsync(isolated);
         _trayIconManager.AutoStartToggleRequested += enabled => _ = HandleAutoStartToggleAsync(enabled);
         _trayIconManager.ExitRequested += () => _ = ShutdownGracefullyAsync();
     }
@@ -553,7 +552,6 @@ public partial class App : WpfApplication
                 _mainWindow?.ShowAndActivate();
             };
             vm.AddProcessRequested += PickProcessesForOnboarding;
-            vm.WiredAdapterChanged += SetOnboardingWiredAdapter;
             vm.OpenDataDirectoryRequested += () => Process.Start(new ProcessStartInfo { FileName = _coordinator.DataDirectory, UseShellExecute = true });
             vm.AutoStartChanged += enabled => _ = ApplyOnboardingAutoStartAsync(enabled);
             vm.ThemeChanged += mode => { _mainViewModel.ChangeTheme(mode); RefreshOnboardingState(); };
@@ -562,7 +560,7 @@ public partial class App : WpfApplication
         }
         if (_onboardingWindow.DataContext is OnboardingViewModel model)
         {
-            model.Refresh(_coordinator.CurrentConfig.Clone(), _coordinator.GetPhysicalWiredAdapters());
+            model.Refresh(_coordinator.CurrentConfig.Clone());
             if (resetToFirst) model.Step = 1;
         }
         _onboardingWindow.ShowAtCenter(_mainWindow);
@@ -583,7 +581,7 @@ public partial class App : WpfApplication
     private void RefreshOnboardingState()
     {
         if (_onboardingWindow is not null && _coordinator is not null)
-            _onboardingWindow.RefreshConfig(_coordinator.CurrentConfig.Clone(), _coordinator.GetPhysicalWiredAdapters());
+            _onboardingWindow.RefreshConfig(_coordinator.CurrentConfig.Clone());
     }
 
     private async Task CompleteOnboardingAsync()
@@ -633,17 +631,6 @@ public partial class App : WpfApplication
             foreach (var item in dialog.SelectedCandidates)
                 if (!cfg.VpnDetection.ProcessRules.Any(r => string.Equals(r.Pattern.Trim(), item.ProcessName.Trim(), StringComparison.OrdinalIgnoreCase)))
                     cfg.VpnDetection.ProcessRules.Add(new VpnProcessRule { Pattern = item.ProcessName.Trim(), DisplayName = item.ProcessName.Trim(), Enabled = true });
-        });
-        if (result.Success) { _mainViewModel.RefreshAfterOnboardingSave(); RefreshOnboardingState(); }
-    }
-
-    private async void SetOnboardingWiredAdapter(WiredAdapterCandidate candidate, bool managed)
-    {
-        if (_coordinator is null || _mainViewModel is null || _onboardingWindow is null) return;
-        var result = await _mainViewModel.UpdatePreferenceAsync(config =>
-        {
-            config.PreemptiveLock.ManagedWiredAdapters.RemoveAll(a => string.Equals(a.Id, candidate.Id, StringComparison.OrdinalIgnoreCase));
-            if (managed) config.PreemptiveLock.ManagedWiredAdapters.Add(new ManagedWiredAdapterConfig { Id = candidate.Id, Name = candidate.Name, Description = candidate.Description });
         });
         if (result.Success) { _mainViewModel.RefreshAfterOnboardingSave(); RefreshOnboardingState(); }
     }
@@ -736,11 +723,11 @@ public partial class App : WpfApplication
             result.Success ? WinForms.ToolTipIcon.Info : WinForms.ToolTipIcon.Warning);
     }
 
-    private async Task HandleResolveWiredLinkDownAsync(bool closeVpn)
+    private async Task HandleManualWiredIsolationAsync(bool isolated)
     {
         if (_coordinator is null) return;
-        var result = await _coordinator.ResolveWiredLinkDownAsync(closeVpn);
-        _trayIconManager?.ShowBalloon("有线网口处置", result.Message,
+        var result = await _coordinator.SetManualWiredIsolationAsync(isolated);
+        _trayIconManager?.ShowBalloon("有线网隔离", result.Message,
             result.Success ? WinForms.ToolTipIcon.Info : WinForms.ToolTipIcon.Warning);
     }
 

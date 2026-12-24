@@ -62,7 +62,7 @@ public partial class FloatingStatusWindow : Window
     private bool _isContextMenuOpen;
     private bool _manualDetails;
     private bool _dismissedAutoDetails;
-    private (GuardOverallStatus? Status, string? WiredAdapterId) _activeAlertKey;
+    private GuardOverallStatus? _activeAlertKey;
     private MascotCompanionWindow? _bubbleWindow;
     private MascotCompanionWindow? _detailsWindow;
     private bool _timedNotice;
@@ -82,8 +82,6 @@ public partial class FloatingStatusWindow : Window
 
         InitializeComponent();
         DataContext = _viewModel;
-        RootCard.ResolveCloseRequested += (_, _) => ResolveWiredCloseRequested?.Invoke();
-        RootCard.ResolveKeepRequested += (_, _) => ResolveWiredKeepRequested?.Invoke();
         RootCard.UnlockNetworkRequested += (_, _) => UnlockNetworkRequested?.Invoke();
         _viewModel.PropertyChanged += OnStatusChanged;
         MiniSticker.IdleWakeRequested += OnStickerIdleWakeRequested;
@@ -103,8 +101,6 @@ public partial class FloatingStatusWindow : Window
 
     public event Action? OpenMainWindowRequested;
     public event Action? CloseVpnNowRequested;
-    public event Action? ResolveWiredCloseRequested;
-    public event Action? ResolveWiredKeepRequested;
     public event Action? UnlockNetworkRequested;
     public event Action<TimeSpan>? PauseMonitoringRequested;
     public event Action<double?, double?>? CustomPositionChanged;
@@ -146,14 +142,13 @@ public partial class FloatingStatusWindow : Window
         }
 
         var alertKey = _viewModel.ShowAlertActionButtons
-            ? (snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert ? (GuardOverallStatus?)snapshot.OverallStatus : null,
-                snapshot.PreemptiveLock.WiredLinkDownAdapterId)
-            : (null, null);
+            && snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert
+            ? (GuardOverallStatus?)snapshot.OverallStatus : null;
         if (_activeAlertKey != alertKey)
         {
             _activeAlertKey = alertKey;
             _dismissedAutoDetails = false;
-            if (alertKey.Item1 is not null || alertKey.Item2 is not null)
+            if (alertKey is not null)
                 ClearNotice();
         }
         if ((_viewModel.IsPaused && !wasPaused) || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
@@ -413,8 +408,6 @@ public partial class FloatingStatusWindow : Window
         {
             var card = new FloatingStatusCard { IsCompanion = true };
             card.CloseVpnNowRequested += OnCloseVpnNowClick;
-            card.ResolveCloseRequested += (_, _) => ResolveWiredCloseRequested?.Invoke();
-            card.ResolveKeepRequested += (_, _) => ResolveWiredKeepRequested?.Invoke();
             card.UnlockNetworkRequested += (_, _) => UnlockNetworkRequested?.Invoke();
             card.PauseRequested += OnPause10MinutesClick;
             card.DismissRequested += OnToggleDetailsClick;

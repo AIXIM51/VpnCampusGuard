@@ -13,12 +13,20 @@ internal sealed record FirewallLockEntry(string RuleName, string ExecutablePath,
     public DateTimeOffset LockedAt { get; init; }
 }
 
-internal sealed record NetworkLockLedger(WifiLockEntry[] Wifi, WiredLockEntry[] Wired, FirewallLockEntry[]? Firewall = null)
+internal sealed record WiredIsolationLockEntry(
+    string AdapterId, string AdapterName, string AdapterDescription, uint InterfaceIndex, ulong InterfaceLuid,
+    bool V4Present, bool V4AutomaticMetric, uint V4Metric, bool V6Present, bool V6AutomaticMetric, uint V6Metric,
+    bool IsManual, DateTimeOffset LockedAt, bool Applied = false);
+
+internal sealed record NetworkLockLedger(WifiLockEntry[] Wifi, WiredLockEntry[] Wired, FirewallLockEntry[]? Firewall = null,
+    WiredIsolationLockEntry[]? WiredIsolations = null)
 {
     public static NetworkLockLedger Empty { get; } = new([], []);
     [JsonIgnore]
     public FirewallLockEntry[] FirewallEntries => Firewall ?? [];
-    public bool HasEntries => Wifi.Length != 0 || Wired.Length != 0 || FirewallEntries.Length != 0;
+    [JsonIgnore]
+    public WiredIsolationLockEntry[] WiredIsolationEntries => WiredIsolations ?? [];
+    public bool HasEntries => Wifi.Length != 0 || Wired.Length != 0 || FirewallEntries.Length != 0 || WiredIsolationEntries.Length != 0;
 }
 
 internal sealed class NetworkLockLedgerStore(AppPaths paths)
@@ -40,7 +48,11 @@ internal sealed class NetworkLockLedgerStore(AppPaths paths)
                 || ledger.FirewallEntries.Any(e => e is null || !NetshNetworkLockExecutor.IsFirewallRuleName(e.RuleName)
                     || VpnExecutablePathPolicy.TryNormalize(e.ExecutablePath) is not { } path
                     || e.RuleName != NetshNetworkLockExecutor.FirewallRuleName(path))
-                || ledger.FirewallEntries.DistinctBy(e => e.RuleName, StringComparer.OrdinalIgnoreCase).Count() != ledger.FirewallEntries.Length)
+                || ledger.FirewallEntries.DistinctBy(e => e.RuleName, StringComparer.OrdinalIgnoreCase).Count() != ledger.FirewallEntries.Length
+                || ledger.WiredIsolationEntries.Any(e => e is null || !Guid.TryParse(e.AdapterId, out var id) || id == Guid.Empty
+                    || !NetworkLockTarget.IsValid(e.AdapterName) || e.InterfaceIndex == 0 || e.InterfaceLuid == 0
+                    || (!e.V4Present && !e.V6Present))
+                || ledger.WiredIsolationEntries.DistinctBy(e => e.AdapterId, StringComparer.OrdinalIgnoreCase).Count() != ledger.WiredIsolationEntries.Length)
                 throw new JsonException("网络锁定账本格式无效，已保留原文件和急救脚本。");
             return ledger;
         }
@@ -92,6 +104,17 @@ internal sealed class NetworkLockLedgerStore(AppPaths paths)
             lines.Add("set \"VCG_FAILED=0\"");
             foreach (var entry in ledger.Wired)
                 AppendCommand("interface set interface name=", entry.Adapter.Name, " admin=enabled", entry.Adapter.Id);
+            foreach (var entry in ledger.WiredIsolationEntries)
+            {
+                if (entry.V4Present)
+                    AppendMetricCommand("ipv4", entry.InterfaceIndex,
+                        entry.V4AutomaticMetric || entry.V4Metric == 0 || entry.V4Metric >= 9999 ? "automatic" : entry.V4Metric.ToString());
+                if (entry.V6Present)
+                    AppendMetricCommand("ipv6", entry.InterfaceIndex,
+                        entry.V6AutomaticMetric || entry.V6Metric == 0 || entry.V6Metric >= 9999 ? "automatic" : entry.V6Metric.ToString());
+            }
+            if (ledger.WiredIsolationEntries.Length != 0)
+                AppendCheckedCommand("", "\"%SystemRoot%\\System32\\ipconfig.exe\" /flushdns", false);
             foreach (var entry in ledger.Wifi)
                 AppendCommand("wlan delete filter permission=block ssid=", entry.Ssid, " networktype=infrastructure");
             foreach (var entry in ledger.FirewallEntries)
@@ -150,6 +173,12 @@ internal sealed class NetworkLockLedgerStore(AppPaths paths)
             lines.Add(indent + (delay
                 ? "if errorlevel 1 (endlocal & set \"VCG_FAILED=1\") else endlocal"
                 : "if errorlevel 1 set \"VCG_FAILED=1\""));
+        }
+
+        void AppendMetricCommand(string family, uint index, string metric)
+        {
+            var command = $"\"%SystemRoot%\\System32\\netsh.exe\" interface {family} set interface interface={index} metric={metric}";
+            AppendCheckedCommand("", command, false);
         }
     }
 

@@ -272,6 +272,7 @@ public sealed class PreemptiveLockSettings
     public bool LockWifiEnabled { get; set; } = true;
     public bool LockWiredEnabled { get; set; } = true;
     public bool LockOnVpnStandby { get; set; }
+    public string? SelectedWiredAdapterId { get; set; }
     public List<ManagedWiredAdapterConfig> ManagedWiredAdapters { get; set; } = new();
 }
 

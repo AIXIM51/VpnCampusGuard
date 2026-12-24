@@ -12,6 +12,9 @@ namespace VpnCampusGuard.Services;
 
 internal sealed class SpecialNetworkDetector : IDisposable
 {
+    internal static bool HasNonCampusWifi(SpecialNetworkStatus status) => status.ActivePhysicalAdapters.Any(a =>
+        a.InterfaceType == "Wireless80211" && (a.IPv4Addresses.Count > 0 || a.DefaultGateways.Count > 0)
+        && !status.MatchedAdapterIds.Contains(a.Id, StringComparer.OrdinalIgnoreCase));
     private sealed record PhysicalAdapter(PhysicalNetworkAdapterInfo Profile, string? Ssid, string? ProfileName,
         uint? IPv4Index, uint? IPv6Index, IReadOnlyList<string> IPv6Addresses, IReadOnlyList<string> DnsServers);
 
@@ -24,7 +27,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
     private readonly record struct ProbeKey(string Target, int TimeoutMs);
     private readonly record struct ProbeSource(uint Index, IPAddress Address);
     private string? _topology;
-    private Dictionary<ProbeKey, bool> _probeResults = new();
+    private Dictionary<ProbeKey, uint?> _probeResults = new();
     private bool _disposed;
 
     public static CurrentNetworkProfileSnapshot CaptureCurrentPhysicalNetworks(AdapterClassifier classifier, VpnDetectionConfig config)
@@ -57,7 +60,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
         }));
         if (forceProbe || !string.Equals(_topology, topology, StringComparison.Ordinal))
         {
-            var nextResults = new Dictionary<ProbeKey, bool>();
+            var nextResults = new Dictionary<ProbeKey, uint?>();
             var sources = capture.Adapters.SelectMany(a => Sources(a.IPv4Index, a.Profile.IPv4Addresses)
                     .Concat(Sources(a.IPv6Index, a.IPv6Addresses)))
                 .GroupBy(s => s.Index).ToDictionary(g => g.Key, g => g.Select(s => s.Address).Distinct().ToArray());
@@ -65,9 +68,9 @@ internal sealed class SpecialNetworkDetector : IDisposable
             {
                 var keys = rules.Where(r => !string.IsNullOrWhiteSpace(r.IntranetProbeTarget)).Select(ToProbeKey).Distinct().ToArray();
                 var results = await Task.WhenAll(keys.Select(async key =>
-                    (Key: key, Match: await ProbeAsync(key, sources, token).ConfigureAwait(false)))).ConfigureAwait(false);
+                    (Key: key, MatchedIndex: await ProbeAsync(key, sources, token).ConfigureAwait(false)))).ConfigureAwait(false);
                 foreach (var result in results)
-                    nextResults[result.Key] = result.Match;
+                    nextResults[result.Key] = result.MatchedIndex;
             }
             token.ThrowIfCancellationRequested();
             _probeResults = nextResults;
@@ -76,6 +79,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
 
         var names = new List<string>();
         var reasons = new List<string>();
+        var matchedAdapterIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var rule in rules)
         {
             var ruleReasons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -83,23 +87,40 @@ internal sealed class SpecialNetworkDetector : IDisposable
             {
                 foreach (var name in new[] { adapter.Ssid, adapter.ProfileName })
                     if (rule.Ssids.Any(pattern => TextPattern.IsMatch(name, string.IsNullOrWhiteSpace(pattern) ? null : pattern)))
+                    {
                         ruleReasons.Add($"SSID / 配置文件：{name}");
+                        matchedAdapterIds.Add(adapter.Profile.Id);
+                    }
 
                 foreach (var address in adapter.Profile.IPv4Addresses)
                     if (rule.CidrSubnets.Any(cidr => IsInSubnet(address, cidr)))
+                    {
                         ruleReasons.Add($"IPv4 网段：{address}");
+                        matchedAdapterIds.Add(adapter.Profile.Id);
+                    }
 
                 foreach (var gateway in adapter.Profile.DefaultGateways)
                     if (rule.DefaultGateways.Any(expected => IPAddress.TryParse(expected?.Trim(), out var parsed)
                         && string.Equals(parsed.ToString(), gateway, StringComparison.Ordinal)))
+                    {
                         ruleReasons.Add($"默认网关：{gateway}");
+                        matchedAdapterIds.Add(adapter.Profile.Id);
+                    }
 
                 if (rule.DnsSuffixes.Any(suffix => MatchesDnsSuffix(adapter.Profile.DnsSuffix, suffix)))
+                {
                     ruleReasons.Add($"DNS 后缀：{adapter.Profile.DnsSuffix}");
+                    matchedAdapterIds.Add(adapter.Profile.Id);
+                }
             }
 
-            if (!string.IsNullOrWhiteSpace(rule.IntranetProbeTarget) && _probeResults.GetValueOrDefault(ToProbeKey(rule)))
+            if (!string.IsNullOrWhiteSpace(rule.IntranetProbeTarget) && _probeResults.GetValueOrDefault(ToProbeKey(rule)) is { } matchedIndex)
+            {
                 ruleReasons.Add($"内网探测：{rule.IntranetProbeTarget.Trim()}");
+                foreach (var adapter in capture.Adapters)
+                    if (adapter.IPv4Index == matchedIndex || adapter.IPv6Index == matchedIndex)
+                        matchedAdapterIds.Add(adapter.Profile.Id);
+            }
             if (ruleReasons.Count != 0)
             {
                 names.Add(rule.Name);
@@ -113,6 +134,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
             SummaryText = names.Count != 0 ? $"已连接（{names[0]} · {reasons[0]}）" : "未连接",
             MatchedRuleNames = Array.AsReadOnly(names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
             MatchedReasons = Array.AsReadOnly(reasons.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
+            MatchedAdapterIds = Array.AsReadOnly(matchedAdapterIds.ToArray()),
             ActivePhysicalAdapters = capture.Profiles, LocationPermissionRestricted = capture.Restricted, LocationPermissionHint = capture.Hint
         };
     }
@@ -263,7 +285,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
     private static IEnumerable<ProbeSource> Sources(uint? index, IReadOnlyList<string> addresses) => index.HasValue
         ? addresses.Select(a => new ProbeSource(index.Value, IPAddress.Parse(a))) : Enumerable.Empty<ProbeSource>();
 
-    private static async Task<bool> ProbeAsync(ProbeKey key, IReadOnlyDictionary<uint, IPAddress[]> sources, CancellationToken token)
+    private static async Task<uint?> ProbeAsync(ProbeKey key, IReadOnlyDictionary<uint, IPAddress[]> sources, CancellationToken token)
     {
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -272,37 +294,44 @@ internal sealed class SpecialNetworkDetector : IDisposable
         {
             if (Uri.TryCreate(key.Target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length != 0)
             {
+                uint? routedIndex = null;
                 using var handler = new SocketsHttpHandler
                 {
                     UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
-                    ConnectCallback = (context, ct) => ConnectPhysicalAsync(context.DnsEndPoint, sources, ct)
+                    ConnectCallback = async (context, ct) =>
+                    {
+                        var (stream, index) = await ConnectPhysicalAsync(context.DnsEndPoint, sources, ct).ConfigureAwait(false);
+                        routedIndex = index;
+                        return stream;
+                    }
                 };
                 using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMilliseconds(key.TimeoutMs) };
                 using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-                return (int)response.StatusCode is >= 200 and < 400;
+                return (int)response.StatusCode is >= 200 and < 400 ? routedIndex : null;
             }
 
             if (Uri.CheckHostName(key.Target) == UriHostNameType.Unknown)
-                return false;
+                return null;
             var addresses = await ResolveAsync(key.Target, deadline.Token).ConfigureAwait(false);
-            var address = addresses.FirstOrDefault(a => TryGetPhysicalRoute(a, sources, out _, out _));
+            uint pingIndex = 0;
+            var address = addresses.FirstOrDefault(a => TryGetPhysicalRoute(a, sources, out pingIndex, out _));
             if (address is null)
-                return false;
+                return null;
             var remaining = key.TimeoutMs - (int)Math.Ceiling(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             if (remaining <= 0)
-                return false;
+                return null;
             deadline.Token.ThrowIfCancellationRequested();
             using var ping = new Ping();
             // 将 DNS 解析消耗计入超时，并等待原生 Ping 完成后再释放对象。
             var reply = await ping.SendPingAsync(address, remaining).ConfigureAwait(false);
             deadline.Token.ThrowIfCancellationRequested();
-            return reply.Status == IPStatus.Success;
+            return reply.Status == IPStatus.Success ? pingIndex : null;
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
-        catch (Exception ex) when (ex is HttpRequestException or SocketException or PingException or ArgumentException) { return false; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (ex is HttpRequestException or SocketException or PingException or ArgumentException) { return null; }
     }
 
-    private static async ValueTask<System.IO.Stream> ConnectPhysicalAsync(DnsEndPoint endpoint,
+    private static async ValueTask<(System.IO.Stream Stream, uint Index)> ConnectPhysicalAsync(DnsEndPoint endpoint,
         IReadOnlyDictionary<uint, IPAddress[]> sources, CancellationToken token)
     {
         var addresses = await ResolveAsync(endpoint.Host, token).ConfigureAwait(false);
@@ -324,7 +353,7 @@ internal sealed class SpecialNetworkDetector : IDisposable
                     await socket.ConnectAsync(new IPEndPoint(address, endpoint.Port), token).ConfigureAwait(false);
                     var stream = new NetworkStream(socket, ownsSocket: true);
                     transferred = true;
-                    return stream;
+                    return (stream, index);
                 }
                 catch (SocketException) { }
                 finally { if (!transferred) socket.Dispose(); }

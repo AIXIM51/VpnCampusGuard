@@ -9,6 +9,9 @@ public enum WiredLockReason
 public sealed record LockedWiredAdapterInfo(
     string Id, string Name, string Description, WiredLockReason Reason, DateTimeOffset LockedAt);
 
+public sealed record IsolatedWiredAdapterInfo(
+    string Id, string Name, string Description, uint InterfaceIndex, bool IsManual, DateTimeOffset LockedAt);
+
 public sealed record WiredAdapterCandidate(
     string Id, string Name, string Description, string OperationalStatus,
     bool IsUp, bool IsLockedByGuard, bool IsManaged);

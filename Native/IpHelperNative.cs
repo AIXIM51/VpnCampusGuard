@@ -8,7 +8,7 @@ namespace VpnCampusGuard.Native;
 internal static class IpHelperNative
 {
     internal sealed record HardwareRow(Guid Id, string Name, string Description, OperationalStatus Status,
-        bool AdminEnabled, bool MediaDisconnected);
+        bool AdminEnabled, bool MediaDisconnected, ulong Luid = 0, uint Index = 0);
 
     public static IReadOnlyList<HardwareRow> GetHardwareEthernet()
     {
@@ -25,7 +25,7 @@ internal static class IpHelperNative
                 if (!IsHardware(row) || !IsEthernet(row.Type) || row.Id == Guid.Empty)
                     continue;
                 result.Add(new(row.Id, ReadRowText(address, AliasOffset), ReadRowText(address, DescriptionOffset),
-                    row.OperStatus, row.AdminStatus == 1, IsMediaDisconnected(row)));
+                    row.OperStatus, row.AdminStatus == 1, IsMediaDisconnected(row), row.Luid, row.Index));
             }
             return result;
         }
@@ -127,6 +127,7 @@ internal static class IpHelperNative
     internal struct InterfaceRow
     {
         [FieldOffset(0)] public ulong Luid;
+        [FieldOffset(8)] public uint Index;
         [FieldOffset(12)] public Guid Id;
         [FieldOffset(1128)] public uint Type;
         [FieldOffset(1132)] public uint TunnelType;
@@ -134,6 +135,72 @@ internal static class IpHelperNative
         [FieldOffset(1156)] public OperationalStatus OperStatus;
         [FieldOffset(1160)] public uint AdminStatus;
         [FieldOffset(1164)] public uint MediaConnectState;
+    }
+
+    public static bool TryGetInterfaceMetric(ulong luid, ushort addressFamily, out bool automaticMetric, out uint metric)
+    {
+        automaticMetric = false;
+        metric = 0;
+        try
+        {
+            var row = new MibIpInterfaceRow();
+            InitializeIpInterfaceEntry(ref row);
+            row.Family = addressFamily;
+            row.InterfaceLuid = luid;
+            var status = GetIpInterfaceEntry(ref row);
+            if (status != 0)
+                return false;
+            automaticMetric = row.UseAutomaticMetric != 0;
+            metric = row.Metric;
+            return true;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (ExternalException) { return false; }
+    }
+
+    public static bool TryConvertInterfaceIndexToLuid(uint interfaceIndex, out ulong luid)
+    {
+        luid = 0;
+        try { return ConvertInterfaceIndexToLuid(interfaceIndex, out luid) == 0 && luid != 0; }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (ExternalException) { return false; }
+    }
+
+    public static bool TrySetInterfaceMetric(ulong luid, ushort addressFamily, bool automaticMetric, uint metric)
+    {
+        try
+        {
+            var row = new MibIpInterfaceRow();
+            InitializeIpInterfaceEntry(ref row);
+            row.Family = addressFamily;
+            row.InterfaceLuid = luid;
+            if (GetIpInterfaceEntry(ref row) != 0)
+                return false;
+            // Windows SetIpInterfaceEntry 要求 IPv4 行的 SitePrefixLength 必须清零，否则返回 ERROR_INVALID_PARAMETER。
+            if (addressFamily == 2)
+                row.SitePrefixLength = 0;
+            row.UseAutomaticMetric = automaticMetric ? (byte)1 : (byte)0;
+            row.Metric = automaticMetric ? 0u : metric;
+            if (SetIpInterfaceEntry(ref row) != 0)
+                return false;
+            return TryGetInterfaceMetric(luid, addressFamily, out var auto, out var value)
+                && auto == automaticMetric && (automaticMetric || value == metric);
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (ExternalException) { return false; }
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 168)]
+    private struct MibIpInterfaceRow
+    {
+        [FieldOffset(0)] public ushort Family;
+        [FieldOffset(8)] public ulong InterfaceLuid;
+        [FieldOffset(44)] public byte UseAutomaticMetric;
+        [FieldOffset(148)] public uint SitePrefixLength;
+        [FieldOffset(152)] public uint Metric;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -156,7 +223,19 @@ internal static class IpHelperNative
     private static extern uint ConvertInterfaceGuidToLuid(in Guid interfaceGuid, out ulong luid);
 
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern uint ConvertInterfaceIndexToLuid(uint interfaceIndex, out ulong luid);
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
     private static extern uint GetIfEntry2(ref InterfaceRow row);
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern void InitializeIpInterfaceEntry(ref MibIpInterfaceRow row);
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern uint GetIpInterfaceEntry(ref MibIpInterfaceRow row);
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern uint SetIpInterfaceEntry(ref MibIpInterfaceRow row);
 
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     private static extern uint GetBestInterface(uint destination, out uint index);

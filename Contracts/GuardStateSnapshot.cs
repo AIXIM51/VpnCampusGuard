@@ -68,14 +68,16 @@ public sealed class PreemptiveLockStatus
 {
     public bool IsEnabled { get; init; } = true;
     public IReadOnlyList<LockedFirewallRuleInfo> LockedFirewallRules { get; init; } = Array.Empty<LockedFirewallRuleInfo>();
-    public bool HasActiveLocks => LockedSsids.Count > 0 || LockedWiredAdapters.Count > 0 || LockedFirewallRules.Count > 0;
+    public bool HasActiveLocks => LockedSsids.Count > 0 || LockedWiredAdapters.Count > 0 || LockedFirewallRules.Count > 0 || IsolatedWiredAdapters.Count > 0;
     public IReadOnlyList<string> LockedSsids { get; init; } = Array.Empty<string>();
     public IReadOnlyList<LockedWiredAdapterInfo> LockedWiredAdapters { get; init; } = Array.Empty<LockedWiredAdapterInfo>();
     public IReadOnlyList<string> SkippedWildcardSsids { get; init; } = Array.Empty<string>();
-    public bool WiredLinkDownPending => WiredLinkDownAdapterId is not null;
-    public string? WiredLinkDownAdapterId { get; init; }
-    public string? WiredLinkDownAdapterName { get; init; }
-    public string? WiredLinkDownMessage { get; init; }
+    public IReadOnlyList<IsolatedWiredAdapterInfo> IsolatedWiredAdapters { get; init; } = Array.Empty<IsolatedWiredAdapterInfo>();
+    public bool IsWiredIsolated => IsolatedWiredAdapters.Count > 0;
+    public bool IsManualWiredIsolationActive { get; init; }
+    public string? WiredIsolationBannerText { get; init; }
+    public string? DisabledWiredAdapterNotice { get; init; }
+    public bool HasDisabledWiredAdapterNotice => !string.IsNullOrWhiteSpace(DisabledWiredAdapterNotice);
     public bool ManualUnlockSuppressed { get; init; }
     public string EmergencyScriptPath { get; init; } = string.Empty;
     public string SummaryText { get; init; } = "待命中（VPN 开启后自动锁定）";
@@ -91,6 +93,8 @@ public sealed class SpecialNetworkStatus
     public IReadOnlyList<string> MatchedRuleNames { get; init; } = Array.Empty<string>();
 
     public IReadOnlyList<string> MatchedReasons { get; init; } = Array.Empty<string>();
+
+    public IReadOnlyList<string> MatchedAdapterIds { get; init; } = Array.Empty<string>();
 
     /// <summary>Windows 11 定位权限关闭导致无法通过 WLAN API 读取 SSID 时为 true。</summary>
     public bool LocationPermissionRestricted { get; init; }

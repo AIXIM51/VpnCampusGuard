@@ -64,16 +64,17 @@
                     <Border Style="{StaticResource Banner}" Visibility="{Binding IsAutoHiddenByApp, Converter={StaticResource BoolToVis}}">
                         <TextBlock Text="{Binding AutoHideSummary}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
                     </Border>
+                    <Border Style="{StaticResource Banner}" Visibility="{Binding PreemptiveLock.HasDisabledWiredAdapterNotice, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding PreemptiveLock.DisabledWiredAdapterNotice}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                    </Border>
                     <Border Style="{StaticResource Banner}" Visibility="{Binding PreemptiveLock.HasActiveLocks, Converter={StaticResource BoolToVis}}">
                         <StackPanel>
                             <TextBlock Text="{Binding PreemptiveLock.SummaryText}" Foreground="{DynamicResource StatusWarning}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                            <TextBlock Text="{Binding PreemptiveLock.WiredLinkDownMessage}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"
-                                       Visibility="{Binding PreemptiveLock.WiredLinkDownPending, Converter={StaticResource BoolToVis}}"/>
+                            <TextBlock Text="{Binding PreemptiveLock.WiredIsolationBannerText}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Visibility="{Binding PreemptiveLock.IsWiredIsolated, Converter={StaticResource BoolToVis}}"/>
                             <WrapPanel Margin="0,4,0,0">
-                                <Button Content="关闭 VPN 并解锁网口" Command="{Binding ResolveWiredLinkDownCloseCommand}" Style="{StaticResource Danger}"
-                                        Visibility="{Binding PreemptiveLock.WiredLinkDownPending, Converter={StaticResource BoolToVis}}" Margin="0,6,8,0"/>
-                                <Button Content="保持 VPN 并解锁网口" Command="{Binding ResolveWiredLinkDownKeepCommand}" Style="{StaticResource Primary}"
-                                        Visibility="{Binding PreemptiveLock.WiredLinkDownPending, Converter={StaticResource BoolToVis}}" Margin="0,6,8,0"/>
+                                <Button Content="恢复有线网通行" Command="{Binding ToggleManualWiredIsolationCommand}" Style="{StaticResource Primary}"
+                                        Visibility="{Binding PreemptiveLock.IsWiredIsolated, Converter={StaticResource BoolToVis}}" Margin="0,6,8,0"/>
                                 <Button Content="一键解除全部网络锁定" Command="{Binding UnlockAllNetworkLocksCommand}" Style="{StaticResource SubtleWarning}" Margin="0,6,0,0"/>
                             </WrapPanel>
                         </StackPanel>
@@ -150,6 +151,7 @@
                     </Border>
                     <DockPanel Margin="0,0,0,20">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="{Binding ManualWiredIsolationButtonText}" Style="{StaticResource Primary}" Command="{Binding ToggleManualWiredIsolationCommand}" Margin="0,0,8,0"/>
                             <Button Content="清理系统代理" Style="{StaticResource SubtleWarning}" Command="{Binding EmergencyClearProxyCommand}" Margin="0,0,8,0"/>
                             <Button Content="关闭 VPN 并刷新代理" Style="{StaticResource Danger}" Command="{Binding ManualCloseVpnCommand}"/>
                         </StackPanel>
