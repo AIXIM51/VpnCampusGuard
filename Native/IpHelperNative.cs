@@ -168,39 +168,61 @@ internal static class IpHelperNative
         catch (ExternalException) { return false; }
     }
 
-    public static bool TrySetInterfaceMetric(ulong luid, ushort addressFamily, bool automaticMetric, uint metric)
+    public static bool TrySetInterfaceMetric(ulong luid, ushort addressFamily, bool automaticMetric, uint metric) =>
+        TrySetInterfaceMetric(luid, addressFamily, automaticMetric, metric, out _);
+
+    public static bool TrySetInterfaceMetric(ulong luid, ushort addressFamily, bool automaticMetric, uint metric, out string? error)
     {
+        error = null;
         try
         {
             var row = new MibIpInterfaceRow();
             InitializeIpInterfaceEntry(ref row);
             row.Family = addressFamily;
             row.InterfaceLuid = luid;
-            if (GetIpInterfaceEntry(ref row) != 0)
+            var getStatus = GetIpInterfaceEntry(ref row);
+            if (getStatus != 0)
+            {
+                error = $"GetIpInterfaceEntry 失败 (Win32={getStatus})";
                 return false;
+            }
             // Windows SetIpInterfaceEntry 要求 IPv4 行的 SitePrefixLength 必须清零，否则返回 ERROR_INVALID_PARAMETER。
             if (addressFamily == 2)
                 row.SitePrefixLength = 0;
             row.UseAutomaticMetric = automaticMetric ? (byte)1 : (byte)0;
             row.Metric = automaticMetric ? 0u : metric;
-            if (SetIpInterfaceEntry(ref row) != 0)
+            var setStatus = SetIpInterfaceEntry(ref row);
+            if (setStatus != 0)
+            {
+                error = $"SetIpInterfaceEntry 失败 (Win32={setStatus})";
                 return false;
-            return TryGetInterfaceMetric(luid, addressFamily, out var auto, out var value)
-                && auto == automaticMetric && (automaticMetric || value == metric);
+            }
+            if (!TryGetInterfaceMetric(luid, addressFamily, out var auto, out var value))
+            {
+                error = "设置后无法读回接口跃点";
+                return false;
+            }
+            if (auto != automaticMetric || (!automaticMetric && value != metric))
+            {
+                error = $"读回跃点不匹配 (期望 auto={automaticMetric}, metric={metric}; 实际 auto={auto}, metric={value})";
+                return false;
+            }
+            return true;
         }
-        catch (DllNotFoundException) { return false; }
-        catch (EntryPointNotFoundException) { return false; }
-        catch (ExternalException) { return false; }
+        catch (DllNotFoundException ex) { error = ex.Message; return false; }
+        catch (EntryPointNotFoundException ex) { error = ex.Message; return false; }
+        catch (ExternalException ex) { error = ex.Message; return false; }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 168)]
-    private struct MibIpInterfaceRow
+    internal struct MibIpInterfaceRow
     {
         [FieldOffset(0)] public ushort Family;
         [FieldOffset(8)] public ulong InterfaceLuid;
         [FieldOffset(44)] public byte UseAutomaticMetric;
-        [FieldOffset(148)] public uint SitePrefixLength;
-        [FieldOffset(152)] public uint Metric;
+        [FieldOffset(144)] public uint SitePrefixLength;
+        [FieldOffset(148)] public uint Metric;
+        [FieldOffset(152)] public uint NlMtu;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

@@ -10,11 +10,23 @@ namespace VpnCampusGuard.Services;
 // 2) 连校园网时的 VPN 进程出站阻断使用 WFP 动态会话，仅存内存，不写账本与急救脚本。
 // 3) 账本中的旧版 Wired（admin=disabled）与 Firewall（netsh advfirewall）条目仅用于升级后一次性自愈清理。
 internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store, INetworkLockExecutor executor,
-    GuardLogger logger, IWfpOutboundBlocker? wfp = null, Action? restoreSystemProxy = null) : IDisposable
+    GuardLogger logger, IWfpOutboundBlocker? wfp = null, Action? restoreSystemProxy = null,
+    Func<DateTimeOffset>? utcNow = null) : IDisposable
 {
+    private static readonly TimeSpan[] IsolationRetryDelays =
+    [
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(30),
+        TimeSpan.FromSeconds(60)
+    ];
+
     private NetworkLockLedger _ledger = NetworkLockLedger.Empty;
     private readonly HashSet<string> _wfpIssues = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, (int Failures, DateTimeOffset NextRetryUtc)> _isolationRetryBackoff = new();
+    private readonly Dictionary<Guid, (int Failures, DateTimeOffset NextRetryUtc)> _unlockRetryBackoff = new();
     private readonly IWfpOutboundBlocker _wfp = wfp ?? new WfpNative();
+    private readonly Func<DateTimeOffset> _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
     private bool _loaded, _manualUnlockSuppressed;
     private bool _manualWiredIsolationRequested;
     private string? _disabledWiredAdapterNotice;
@@ -30,6 +42,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         _manualUnlockSuppressed = false;
         _firewallManualUnlockSuppressed = false;
         _wfpIssues.Clear();
+        _isolationRetryBackoff.Clear();
+        _unlockRetryBackoff.Clear();
     }
 
     public IReadOnlySet<Guid> GetActiveIsolatedWiredIds() => _ledger.WiredIsolationEntries
@@ -46,6 +60,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
 
         UpdateDisabledWiredNotice(wired);
         _manualWiredIsolationRequested = isolated;
+        _isolationRetryBackoff.Clear();
+        _unlockRetryBackoff.Clear();
         if (isolated)
             _manualUnlockSuppressed = false;
 
@@ -131,14 +147,27 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         var desired = selected.Where(row => manualActive || autoTrigger &&
             ((row.IsActive && hasNonCampusWifi) || (!row.IsActive && (!row.IsUp || row.IpStateKnown)))).ToDictionary(w => w.Id);
 
+        var now = _utcNow();
+        foreach (var staleId in _isolationRetryBackoff.Keys.Where(id => !desired.ContainsKey(id)).ToArray())
+            _isolationRetryBackoff.Remove(staleId);
+
         var unlockedAny = false;
         foreach (var entry in _ledger.WiredIsolationEntries.ToArray())
         {
             var id = Guid.Parse(entry.AdapterId);
             if (!desired.ContainsKey(id))
             {
+                if (_unlockRetryBackoff.TryGetValue(id, out var unlockBackoff) && now < unlockBackoff.NextRetryUtc)
+                    continue;
                 if (await UnlockIsolationAsync(entry, token).ConfigureAwait(false))
+                {
+                    _unlockRetryBackoff.Remove(id);
                     unlockedAny = true;
+                }
+                else
+                {
+                    RecordBackoff(_unlockRetryBackoff, id, now);
+                }
             }
         }
 
@@ -151,9 +180,15 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
 
         foreach (var row in desired.Values)
         {
+            _unlockRetryBackoff.Remove(row.Id);
             var existing = _ledger.WiredIsolationEntries.FirstOrDefault(e => Guid.Parse(e.AdapterId) == row.Id);
             var hasWfp = _wfp.IsolatedInterfaces.Any(i => i.AdapterId == row.Id);
             if (existing is { Applied: true } && hasWfp)
+            {
+                _isolationRetryBackoff.Remove(row.Id);
+                continue;
+            }
+            if (!manualActive && _isolationRetryBackoff.TryGetValue(row.Id, out var lockBackoff) && now < lockBackoff.NextRetryUtc)
                 continue;
             if (!manualActive && canLock is not null && !canLock())
                 break;
@@ -195,10 +230,12 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
         if (!PrepareLock(prepared))
             return;
 
+        var metricTouched = false;
         try
         {
             if (!_wfp.AddInterfaceIsolation(row.Id, row.Luid, row.Index, row.Name))
                 throw new InvalidOperationException("WFP 有线接口隔离过滤器下发失败。");
+            metricTouched = true;
             var result = await executor.SetInterfaceMetricAsync(row.Index, row.Luid,
                 entry.V4Present, false, 9999, entry.V6Present, false, 9999, token).ConfigureAwait(false);
             if (result.Outcome != LockCommandOutcome.Succeeded)
@@ -213,18 +250,32 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             if (!SaveLedger(applied))
                 _ledger = applied;
             RefreshScript();
+            _isolationRetryBackoff.Remove(row.Id);
             logger.Write(LogSeverity.Action, "网络锁定", $"已软隔离有线网口：{row.Name}（保留 DHCP 续租，跃点 9999）");
         }
         catch (Exception ex)
         {
             _wfp.RemoveInterfaceIsolation(row.Id);
-            await executor.SetInterfaceMetricAsync(row.Index, row.Luid,
-                entry.V4Present, entry.V4AutomaticMetric, entry.V4Metric,
-                entry.V6Present, entry.V6AutomaticMetric, entry.V6Metric, CancellationToken.None).ConfigureAwait(false);
+            if (metricTouched)
+            {
+                await executor.SetInterfaceMetricAsync(row.Index, row.Luid,
+                    entry.V4Present, entry.V4AutomaticMetric, entry.V4Metric,
+                    entry.V6Present, entry.V6AutomaticMetric, entry.V6Metric, CancellationToken.None).ConfigureAwait(false);
+            }
             SaveLedger(_ledger with { WiredIsolations = _ledger.WiredIsolationEntries.Where(e => e != entry).ToArray() });
             RefreshScript();
-            logger.Write(LogSeverity.Warning, "网络锁定", $"有线接口软隔离失败并已回滚：{row.Name}", ex.Message);
+            var delay = RecordBackoff(_isolationRetryBackoff, row.Id, _utcNow());
+            logger.Write(LogSeverity.Warning, "网络锁定",
+                $"有线接口软隔离失败并已回滚：{row.Name}（{(int)delay.TotalSeconds} 秒后自动重试）", ex.Message);
         }
+    }
+
+    private static TimeSpan RecordBackoff(Dictionary<Guid, (int Failures, DateTimeOffset NextRetryUtc)> map, Guid id, DateTimeOffset now)
+    {
+        var failures = map.TryGetValue(id, out var current) ? current.Failures + 1 : 1;
+        var delay = IsolationRetryDelays[Math.Min(failures - 1, IsolationRetryDelays.Length - 1)];
+        map[id] = (failures, now + delay);
+        return delay;
     }
 
     private async Task<bool> UnlockIsolationAsync(WiredIsolationLockEntry entry, CancellationToken token)
@@ -315,6 +366,8 @@ internal sealed class PreemptiveNetworkLockService(NetworkLockLedgerStore store,
             return OperationResult.Fail("无法读取网络锁定账本，请使用离线急救脚本。", store.EmergencyScriptPath);
 
         _manualWiredIsolationRequested = false;
+        _isolationRetryBackoff.Clear();
+        _unlockRetryBackoff.Clear();
         var success = ClearAppWfp();
         var hadIsolation = _ledger.WiredIsolationEntries.Length != 0 || _wfp.IsolatedInterfaces.Count != 0;
         foreach (var entry in _ledger.WiredIsolationEntries.ToArray())

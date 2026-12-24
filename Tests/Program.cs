@@ -123,6 +123,20 @@ internal static partial class Program
         Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.Reserved)).ToInt32() == 168);
         Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.FilterId)).ToInt32() == 176);
         Assert(Marshal.OffsetOf<WfpNative.FWPM_FILTER0>(nameof(WfpNative.FWPM_FILTER0.EffectiveWeight)).ToInt32() == 184);
+        Assert(Marshal.SizeOf<IpHelperNative.MibIpInterfaceRow>() == 168);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.Family)).ToInt32() == 0);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.InterfaceLuid)).ToInt32() == 8);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.UseAutomaticMetric)).ToInt32() == 44);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.SitePrefixLength)).ToInt32() == 144);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.Metric)).ToInt32() == 148);
+        Assert(Marshal.OffsetOf<IpHelperNative.MibIpInterfaceRow>(nameof(IpHelperNative.MibIpInterfaceRow.NlMtu)).ToInt32() == 152);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert(IpHelperNative.TryConvertInterfaceIndexToLuid(1, out var loopbackLuid));
+            Assert(IpHelperNative.TryGetInterfaceMetric(loopbackLuid, 2, out _, out var loopbackMetric));
+            // Loopback IPv4 的 NlMtu 为 uint.MaxValue (4294967295)，Metric 远小于此，防止回归把 NlMtu 误读成 Metric。
+            Assert(loopbackMetric < 10000);
+        }
         return Task.CompletedTask;
     }
 
@@ -737,18 +751,26 @@ internal static partial class Program
         var store = new NetworkLockLedgerStore(paths);
         var fake = new FakeExecutor { CurrentMetric = (true, false, 35, true, true, 0) };
         var wfp = new FakeWfp();
-        using var service = new PreemptiveNetworkLockService(store, fake, new GuardLogger(paths), wfp, () => proxyRestores++);
+        var now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+        using var service = new PreemptiveNetworkLockService(store, fake, new GuardLogger(paths), wfp, () => proxyRestores++, () => now);
         var config = AppConfig.CreateDefault();
         var id = Guid.NewGuid();
         var idle = Wired(id, false, false, 0x2001UL, 9);
 
-        // 1) 跃点修改失败时：必须完整回滚 WFP、还原原跃点并清理账本
+        // 1) 跃点修改失败时：必须完整回滚 WFP、还原原跃点并清理账本；且冷却期内不再 200ms 循环重试刷屏
         fake.MetricHook = (_, v4Metric) => v4Metric == 9999 ? new LockCommandResult(LockCommandOutcome.Failed, "mock metric fail") : LockCommandResult.Ok;
         await service.ReconcileAsync(config, VpnDetectionState.Active, false, [idle], false, CancellationToken.None);
         Assert(wfp.IsolatedInterfaces.Count == 0 && !store.Load().HasEntries);
         Assert(fake.MetricCalls.Last() is { V4Auto: false, V4Metric: 35, V6Auto: true });
+        var callsAfterFirstFail = fake.MetricCalls.Count;
 
-        // 2) 正常施加软隔离：写账本 + 下发 WFP + 设跃点 9999 + 刷 DNS
+        // 冷却期内（+2 秒）再次自动巡检必须跳过，防止改跃点触发系统事件导致死循环
+        now = now.AddSeconds(2);
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [idle], false, CancellationToken.None);
+        Assert(fake.MetricCalls.Count == callsAfterFirstFail);
+
+        // 2) 超过冷却期（+4 秒，共 6 秒 > 5 秒）后自动重试：正常施加软隔离（写账本 + 下发 WFP + 设跃点 9999 + 刷 DNS）
+        now = now.AddSeconds(4);
         fake.MetricHook = null;
         await service.ReconcileAsync(config, VpnDetectionState.Active, false, [idle], false, CancellationToken.None);
         Assert(wfp.IsolatedInterfaces.Count == 1 && fake.FlushDnsCount >= 1);
@@ -761,6 +783,16 @@ internal static partial class Program
         Assert(wfp.IsolatedInterfaces.Count == 0 && !store.Load().HasEntries);
         Assert(fake.MetricCalls.Last() is { V4Auto: false, V4Metric: 35, V6Auto: true });
         Assert(fake.FlushDnsCount > flushesBefore && proxyRestores == 1);
+
+        // 4) 失败冷却期间用户手动点击「一键隔离有线网」必须立即清冷却并生效
+        fake.MetricHook = (_, v4Metric) => v4Metric == 9999 ? new LockCommandResult(LockCommandOutcome.Failed, "mock fail 2") : LockCommandResult.Ok;
+        await service.ReconcileAsync(config, VpnDetectionState.Active, false, [idle], false, CancellationToken.None);
+        Assert(wfp.IsolatedInterfaces.Count == 0);
+        fake.MetricHook = null;
+        var manualRes = await service.SetManualWiredIsolationAsync(config, [idle], true, VpnDetectionState.Active, CancellationToken.None);
+        Assert(manualRes.Success && wfp.IsolatedInterfaces.Count == 1);
+        await service.SetManualWiredIsolationAsync(config, [idle], false, VpnDetectionState.Off, CancellationToken.None);
+        Assert(wfp.IsolatedInterfaces.Count == 0);
     }
 
     private static async Task TestDualNetworkHotspotSplitAndConflictCoordination()
@@ -879,8 +911,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.3.3");
-        Assert(AppVersionInfo.DisplayVersion == "v1.3.3");
+        Assert(AppVersionInfo.CurrentVersion == "1.3.5");
+        Assert(AppVersionInfo.DisplayVersion == "v1.3.5");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");

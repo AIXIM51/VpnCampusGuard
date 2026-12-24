@@ -1,7 +1,7 @@
 # VPN 与专门网络互斥卫士（VpnCampusGuard）
 
 ![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
-![Version](https://img.shields.io/badge/Version-v1.3.3-2563EB)
+![Version](https://img.shields.io/badge/Version-v1.3.5-2563EB)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
 ![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
 ![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
@@ -67,6 +67,7 @@
 
 | 版本号 | 发布日期 | 变更摘要 |
 | --- | --- | --- |
+| `v1.3.5` | 2026-12-24 | **修复**：修正 `Native/IpHelperNative.cs` 中 `MIB_IPINTERFACE_ROW` 的 `SitePrefixLength`（`144`）与 `Metric`（`148`）字节偏移，彻底解决将链路 MTU（`NlMtu`，`152`）误读为接口跃点导致有线软隔离校验失败并反复回滚的问题。<br>**优化**：为有线接口软隔离与解锁增加按网卡指数退避冷却（`5s → 15s → 30s → 60s`）及详细 Win32 跃点错误诊断，杜绝 `NotifyIpInterfaceChange` 引发的 ~200ms 自激刷屏循环（手动切换、改配置或全解锁时即时清零冷却）；补充 `MIB_IPINTERFACE_ROW` ABI 断言、Loopback 跃点实机读回校验与退避回归测试。 |
 | `v1.3.3` | 2026-12-24 | **新增**：基于原生 WFP 动态会话的「不断网线有线软隔离与双网热点自动分流」——按物理有线网卡接口在 `ALE_AUTH_CONNECT/RECV_ACCEPT_V4/V6` 与 `OUTBOUND/INBOUND_TRANSPORT_V4/V6` 层阻断新旧连接与非 DHCP 流量（无视系统防火墙开关），仅放行 IPv4 `UDP 68↔67` DHCP 续租保持网线在线与校园网网页认证不掉线；联动 IPv4/IPv6 路由跃点 `9999` 降级与无痕恢复、写前原子账本、离线急救脚本更新及 `DnsFlushResolverCache` DNS 刷新（`Native/DnsNative.cs`）；新增双网热点自动分流（插有线校园网并连手机热点开 VPN 时自动软隔离有线口、不杀 VPN、不锁 VPN 进程），并在主界面快捷区与系统托盘新增「一键隔离有线网 / 恢复有线网通行」手动开关。<br>**优化**：全面简化有线网口设置、新手引导第 3 步与大肥鱼桌宠提示——移除旧版“禁用物理有线网卡”“拔线即锁口”弹窗状态机与 5 列受管控网卡表格，硬件级自动识别物理有线网卡，单有线口免勾选开箱即用，仅多有线口时展示简洁目标下拉框。<br>**修复**：向后兼容旧版 `config.json` 与 `network_lock_state.json`，老用户升级首次启动自动一次性恢复旧账本遗留的 `admin=disabled` 禁用有线网卡并清理历史残留。 |
 | `v1.3.2` | 2026-12-22 | **优化**：连校园网时禁止已知 VPN 联网的底层执行器由 `netsh advfirewall` 防火墙规则升级为 Windows 原生 WFP（`fwpuclnt.dll`）动态会话内核过滤——在 `ALE_AUTH_CONNECT_V4/V6` 层对已知 VPN 程序下发 IPv4/IPv6 硬阻断，不再依赖 Windows Defender 防火墙的公用/专用/域开关（防火墙全部关闭时仍生效，仅需 `BFE` 服务运行）；规则仅存于内核内存，离开校园网、暂停监控、一键解除或退出时立即移除，进程退出或崩溃由系统内核自动销毁，永不残留锁死，且不再为其读写 `network_lock_state.json` 与急救脚本。<br>**新增**：`Native/WfpNative.cs`（动态会话、专属高权重子层、事务保护、`SafeHandle` 句柄管理与原生内存安全释放）；磁盘上已不存在的 VPN 路径自动跳过且不影响其余路径；管理员实机 WFP 内核拦截与恢复联动测试及 x64 结构体布局断言。<br>**修复**：升级后首次巡检自动一次性清理旧版本遗留的 `VpnCampusGuard_BlockVpn_*` 防火墙规则并从账本移除，老用户无历史残留。 |
 | `v1.3.1` | 2026-12-22 | **优化**：将独立设置弹窗合并回主窗口内实现「状态总览 ↔ 设置中心」单窗口原地淡入切换（默认 `1000×700`），保留 3 大组 8 分类设置结构与上次浏览分类记忆；左侧导航顶部固定醒目「← 返回总览」按钮，并支持 `Esc` 键与鼠标侧键后退快速返回；返回总览及隐藏到托盘均具备未保存草稿三选防丢保护，托盘、新手引导与子弹窗层级全部统一至主窗口。 |

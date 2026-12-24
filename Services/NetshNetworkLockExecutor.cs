@@ -50,28 +50,39 @@ internal sealed class NetshNetworkLockExecutor : INetworkLockExecutor
         bool hasV6, bool v6Auto, uint v6Metric, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (hasV4 && !await ApplyMetricAsync("ipv4", 2, interfaceIndex, luid, v4Auto, v4Metric, token).ConfigureAwait(false))
-            return new(LockCommandOutcome.Failed, "无法设置或校验 IPv4 接口跃点。");
-        if (hasV6 && !await ApplyMetricAsync("ipv6", 23, interfaceIndex, luid, v6Auto, v6Metric, token).ConfigureAwait(false))
-            return new(LockCommandOutcome.Failed, "无法设置或校验 IPv6 接口跃点。");
+        if (hasV4)
+        {
+            var (ok, detail) = await ApplyMetricAsync("ipv4", 2, interfaceIndex, luid, v4Auto, v4Metric, token).ConfigureAwait(false);
+            if (!ok)
+                return new(LockCommandOutcome.Failed, string.IsNullOrWhiteSpace(detail) ? "无法设置或校验 IPv4 接口跃点。" : $"无法设置或校验 IPv4 接口跃点：{detail}");
+        }
+        if (hasV6)
+        {
+            var (ok, detail) = await ApplyMetricAsync("ipv6", 23, interfaceIndex, luid, v6Auto, v6Metric, token).ConfigureAwait(false);
+            if (!ok)
+                return new(LockCommandOutcome.Failed, string.IsNullOrWhiteSpace(detail) ? "无法设置或校验 IPv6 接口跃点。" : $"无法设置或校验 IPv6 接口跃点：{detail}");
+        }
         return LockCommandResult.Ok;
     }
 
-    private static async Task<bool> ApplyMetricAsync(string familyName, ushort family, uint interfaceIndex, ulong luid,
+    private static async Task<(bool Success, string? Detail)> ApplyMetricAsync(string familyName, ushort family, uint interfaceIndex, ulong luid,
         bool automatic, uint metric, CancellationToken token)
     {
-        if (IpHelperNative.TrySetInterfaceMetric(luid, family, automatic, metric))
-            return true;
+        if (IpHelperNative.TrySetInterfaceMetric(luid, family, automatic, metric, out var nativeError))
+            return (true, null);
         if (interfaceIndex == 0)
-            return false;
+            return (false, nativeError);
         var metricArg = automatic || metric == 0 ? "metric=automatic" : $"metric={metric}";
         var run = await HiddenProcess.RunAsync(NetshPath,
             ["interface", familyName, "set", "interface", $"interface={interfaceIndex}", metricArg], 2500, token)
             .ConfigureAwait(false);
         if (!run.Success)
-            return false;
-        return IpHelperNative.TryGetInterfaceMetric(luid, family, out var readAuto, out var readMetric)
-            && readAuto == automatic && (automatic || readMetric == metric);
+            return (false, $"{nativeError}; netsh: {run.Details}");
+        if (!IpHelperNative.TryGetInterfaceMetric(luid, family, out var readAuto, out var readMetric))
+            return (false, $"{nativeError}; netsh 后无法读回跃点");
+        if (readAuto == automatic && (automatic || readMetric == metric))
+            return (true, null);
+        return (false, $"{nativeError}; netsh 后读回不匹配 (auto={readAuto}, metric={readMetric})");
     }
 
     public bool FlushDnsCache() => DnsNative.FlushResolverCache();
