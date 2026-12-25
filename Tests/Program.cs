@@ -45,9 +45,14 @@ internal static partial class Program
             ("核心协调四大场景（双网热点分流 / 单网阻断 / 家用网线免隔离 / 手动一键隔离）", TestDualNetworkHotspotSplitAndConflictCoordination),
             ("手动解除在 VPN 会话内抑制回锁与重开恢复", TestManualSuppression),
             ("LockOnVpnStandby 开关与 GuardCoordinator 链路监听存活回归", TestStandbyAndCoordinatorMonitorLifetime),
-            ("六图贴图池无相邻重复", TestMascotStickerPool),
             ("大肥鱼全状态台词与语义色", TestMascotPresentation),
-            ("GIF 代表帧跳过异常画面", TestRepresentativeFrame),
+            ("11 段精灵图集、冻结缓存与有限/循环播放", TestMascotSprites),
+            ("旧版桌宠配置与缩放边界", TestMascotConfig),
+            ("贴边、固定位置、滚轮与拖拽物理门控", TestMascotMovement),
+            ("任务栏漫步开关与停止条件", TestMascotWalk),
+            ("部位互动、黄金回旋与水泡 WAV", TestMascotPokesAndSound),
+            ("每小时关怀、脚底微光与网络快捷项", TestMascotCareAndStatus),
+            ("桌宠即时设置双向通知与草稿回滚", TestMascotInstantPreferences),
             ("气泡开关与紧急保底策略", TestMascotBubbleFallback),
             ("免打扰旧配置迁移与新版双向同步", TestAutoHideConfigMigration),
             ("自定义隐藏规则与两种触发时机", TestAutoHideCustomRules),
@@ -482,19 +487,6 @@ internal static partial class Program
         return Task.CompletedTask;
     }
 
-    private static Task TestMascotStickerPool()
-    {
-        Assert(MascotStickerPool.Stickers.Count == 6);
-        Assert(MascotStickerPool.Stickers.All(x => !x.ToString().Contains("guard_blocked", StringComparison.Ordinal)
-            && !x.ToString().Contains("guard_paused", StringComparison.Ordinal)));
-        var pool = new MascotStickerPool(new Random(17));
-        var drawn = new List<Uri>();
-        for (int i = 0; i < 50; i++) drawn.Add(pool.Next());
-        Assert(drawn.Zip(drawn.Skip(1), (a, b) => a != b).All(x => x));
-        Assert(MascotStickerPool.Stickers.All(drawn.Contains));
-        return Task.CompletedTask;
-    }
-
     private static Task TestSimplifiedWiredSettingsUi()
     {
         var id1 = Guid.NewGuid().ToString("D");
@@ -559,15 +551,6 @@ internal static partial class Program
         Assert(MascotPresentationPolicy.Resolve(true, true, true, true, true, true, true, true) == MascotVisualState.Paused);
         Assert(MascotPresentationPolicy.Resolve(false, true, true, true, true, true, true, true) == MascotVisualState.EscalatedAlert);
         Assert(MascotPresentationPolicy.Resolve(false, false, false, false, false, true, false, true, false, true) == MascotVisualState.WiredSoftIsolated);
-        return Task.CompletedTask;
-    }
-
-    private static Task TestRepresentativeFrame()
-    {
-        LightweightGifImage.FrameMetrics M(double opaque, double nonDark) => new(opaque, nonDark);
-        var metrics = new[] { M(1, 0), M(.9, .006), M(0, 0), M(.2, .02), M(1, 1), M(.4, .36) };
-        Assert(LightweightGifImage.SelectRepresentativeFrame(metrics) == 5);
-        Assert(LightweightGifImage.SelectRepresentativeFrame([M(1, 0), M(.5, .02)]) == 0);
         return Task.CompletedTask;
     }
 
@@ -911,8 +894,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.3.5");
-        Assert(AppVersionInfo.DisplayVersion == "v1.3.5");
+        Assert(AppVersionInfo.CurrentVersion == "1.4.0");
+        Assert(AppVersionInfo.DisplayVersion == "v1.4.0");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");

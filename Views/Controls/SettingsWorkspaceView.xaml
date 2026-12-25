@@ -349,26 +349,120 @@
             <controls:SettingsTab Section="FloatingMascot" Header="悬浮窗与桌宠" Tag="&#xE8A7;">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,5,10">
-                        <TextBlock Text="悬浮窗与桌宠" Style="{StaticResource Heading}" Margin="0,0,0,20"/>
+                        <TextBlock Text="悬浮窗与桌宠" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+                        <TextBlock Text="这里的改动会立即生效并保存。" Style="{StaticResource Caption}" Margin="0,0,0,12"/>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,12">
-                                    <Button DockPanel.Dock="Right" Content="重置到右下角" Command="{Binding ResetFloatingPositionCommand}"/>
-                                    <TextBlock Text="桌面悬浮窗" Style="{StaticResource Section}" Margin="0"/>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="重置回右下角" Command="{Binding ResetFloatingPositionCommand}"/>
+                                    <TextBlock Text="基础与外观尺寸" Style="{StaticResource Section}"/>
                                 </DockPanel>
-                                <WrapPanel>
+                                <WrapPanel Margin="0,8,0,0">
                                     <CheckBox Content="显示悬浮窗" IsChecked="{Binding FloatingVisible}" Margin="0,0,24,0"/>
-                                    <CheckBox Content="锁定鼠标穿透" IsChecked="{Binding FloatingLockedClickThrough}" Margin="0,0,24,0"/>
-                                    <CheckBox Content="迷你桌宠模式（大肥鱼）" IsChecked="{Binding FloatingMiniMascotMode}" Margin="0,0,24,0"/>
-                                    <CheckBox Content="桌宠气泡提示" IsChecked="{Binding MascotBubbleEnabled}" Margin="0,0,24,0"/>
+                                    <CheckBox Content="锁定鼠标穿透" IsChecked="{Binding FloatingLockedClickThrough}"/>
                                 </WrapPanel>
-                                <TextBlock Text="显示、穿透、桌宠模式与气泡提示立即保存。需要你处理时，提醒会暂时解除鼠标穿透。" Style="{StaticResource Caption}" Margin="0,8,0,4"/>
-                                <TextBlock Text="大肥鱼表情素材：可以叫我云大人 / 雾雪（CC BY-NC 4.0，仅限非商用）" Style="{StaticResource Caption}"/>
                                 <DockPanel Margin="0,10,0,0">
-                                    <TextBlock Text="不透明度" Width="152" VerticalAlignment="Center"/>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding FloatingOpacityPercentText}" Width="72" Style="{StaticResource Mono}" TextAlignment="Right"/>
-                                    <Slider Minimum="0.35" Maximum="1" SmallChange="0.05" LargeChange="0.1" Value="{Binding FloatingOpacity, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock DockPanel.Dock="Left" Text="不透明度" Width="156" VerticalAlignment="Center"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding FloatingOpacityPercentText}" Width="64" Style="{StaticResource Mono}" TextAlignment="Right"/>
+                                    <Slider Minimum="0.35" Maximum="1" SmallChange="0.05" LargeChange="0.1"
+                                            AutomationProperties.Name="悬浮窗不透明度"
+                                            Value="{Binding FloatingOpacity, UpdateSourceTrigger=PropertyChanged, Delay=100}"/>
                                 </DockPanel>
+                                <CheckBox Content="迷你桌宠模式（大肥鱼）" IsChecked="{Binding FloatingMiniMascotMode}" Margin="0,12,0,0"/>
+                                <TextBlock Text="开启迷你桌宠模式后生效" Margin="0,8,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding FloatingMiniMascotMode}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <StackPanel IsEnabled="{Binding FloatingMiniMascotMode}" Margin="0,8,0,0">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="桌宠大小（75%–160%）" Width="156" VerticalAlignment="Center"/>
+                                        <Button DockPanel.Dock="Right" Content="重置 100%" Click="OnResetMascotScaleClick" Margin="12,0,0,0"/>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding MascotScalePercentText}" Width="64"
+                                                   Style="{StaticResource Mono}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        <Slider Minimum="0.75" Maximum="1.60" SmallChange="0.05" LargeChange="0.1"
+                                                AutomationProperties.Name="桌宠大小" VerticalAlignment="Center"
+                                                Value="{Binding MascotScale, UpdateSourceTrigger=PropertyChanged, Delay=100}"/>
+                                    </DockPanel>
+                                <CheckBox Content="允许 Ctrl+滚轮直接缩放" IsChecked="{Binding MascotWheelZoomEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="脚底网络防线状态微光" IsChecked="{Binding MascotStatusGlowEnabled}" Margin="0,8,0,0"/>
+                                </StackPanel>
+                                <TextBlock Text="大肥鱼全身动画：画师上善无形，源自 PC2005-cloud/dsh-pet 与 MerZlin/dsh-pet-indesktop。CC BY-NC / CC BY-NC-SA，仅限非商用。"
+                                           Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border IsEnabled="{Binding FloatingMiniMascotMode}">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource Card}">
+                                    <Style.Triggers>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter Property="Opacity" Value="0.58"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="开启迷你桌宠模式后生效" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding FloatingMiniMascotMode}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="位置、贴边与桌面物理" Style="{StaticResource Section}"/>
+                                </DockPanel>
+                                <CheckBox Content="固定桌宠位置（按住 Shift 拖动）" IsChecked="{Binding IsPositionLocked}" Margin="0,8,0,0"/>
+                                <CheckBox Content="屏幕左右贴边半隐藏探头" IsChecked="{Binding MascotEdgeDockEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="拖拽摇摆与任务栏着陆果冻回弹" IsChecked="{Binding MascotPhysicsFeedbackEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="空闲时沿任务栏慢步溜达" IsChecked="{Binding MascotTaskbarWalkEnabled}" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border IsEnabled="{Binding FloatingMiniMascotMode}">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource Card}">
+                                    <Style.Triggers>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter Property="Opacity" Value="0.58"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="开启迷你桌宠模式后生效" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding FloatingMiniMascotMode}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="互动、音效与气泡陪伴" Style="{StaticResource Section}"/>
+                                </DockPanel>
+                                <CheckBox Content="桌宠气泡提示" IsChecked="{Binding MascotBubbleEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="摸鱼头 / 戳鱼肚皮部位区分互动" IsChecked="{Binding MascotBodyZoneInteractionEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="连戳触发「黄金回旋」转圈彩蛋" IsChecked="{Binding MascotGoldenSpinEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="点击水泡音效" IsChecked="{Binding MascotClickSoundEnabled}" Margin="0,8,0,0"/>
+                                <WrapPanel Margin="24,4,0,0">
+                                    <Button Content="打开自定义音效目录" Click="OnOpenMascotSoundDirectoryClick" Padding="8,4" Margin="0,0,8,0"/>
+                                    <TextBlock Text="%USERPROFILE%\VpnCampusGuard\sounds\click.wav" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                                </WrapPanel>
+                                <CheckBox Content="每满 1 小时冒泡轻提醒休息" IsChecked="{Binding MascotHourlyCareEnabled}" Margin="0,8,0,0"/>
+                                <CheckBox Content="在桌宠右键菜单显示网络快捷操作" IsChecked="{Binding MascotQuickNetworkMenuEnabled}" Margin="0,8,0,0"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>

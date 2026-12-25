@@ -1,5 +1,5 @@
 using System.Media;
-using System.Windows.Threading;
+using VpnCampusGuard.Views.Controls;
 using VpnCampusGuard.Contracts;
 using VpnCampusGuard.Services;
 
@@ -9,14 +9,10 @@ namespace VpnCampusGuard.ViewModels;
 /// 右下角常驻迷你状态悬浮窗视图模型。
 /// 负责双行实时状态、多态视觉编码、自动关闭 7 秒后收起、冲突持续置顶告警及暂停倒计时。
 /// </summary>
-public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
+public sealed class FloatingStatusViewModel : ObservableObject
 {
-    private readonly MascotStickerPool _stickerPool = new();
-    private readonly DispatcherTimer _uiTickTimer;
     private GuardStateSnapshot? _lastSnapshot;
     private long _lastAlertEventSequence;
-    private readonly DispatcherTimer _collapseTimer = new() { Interval = TimeSpan.FromSeconds(7) };
-    private bool _disposed;
 
     private string _headerStatusText = "守护正常";
     private string _specialNetworkText = "正在检测...";
@@ -37,24 +33,12 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
     private bool _mascotBubbleEnabled = true;
     private string _mascotHoverText = "本鱼安静值班中 · 当前无冲突";
     private string? _lastMascotLine;
-    private Uri _currentStickerUri = MascotStickerPool.Stickers[0];
-    private bool _isStickerLoopForever;
-    private int _stickerBurstLoopCount = 2;
     private MascotVisualState _mascotVisualState = MascotVisualState.Idle;
     private MascotBubbleTone _mascotBubbleTone = MascotBubbleTone.Safe;
     private MascotVisualState? _lastAutoBubbleState;
     private long _lastAutoBubbleIncident;
 
-    public FloatingStatusViewModel()
-    {
-        CurrentStickerUri = _stickerPool.Current;
-        _uiTickTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(1)
-        };
-        _uiTickTimer.Tick += OnUiTick;
-        _collapseTimer.Tick += OnCollapse;
-    }
+    private long _collapseAt;
 
     public string HeaderStatusText
     {
@@ -185,20 +169,18 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _mascotHoverText, value);
     }
 
-    public Uri CurrentStickerUri
-    {
-        get => _currentStickerUri;
-        private set => SetProperty(ref _currentStickerUri, value);
-    }
+    public MascotClip StillClip => MascotBubbleForced ? MascotClip.AlertShock
+        : CurrentMascotVisualState == MascotVisualState.Paused ? MascotClip.RandomSleep : MascotClip.Idle;
 
-    public bool IsStickerLoopForever
+    public MascotVisualState CurrentMascotVisualState
     {
-        get => _isStickerLoopForever;
-        private set => SetProperty(ref _isStickerLoopForever, value);
+        get => _mascotVisualState;
+        private set
+        {
+            if (SetProperty(ref _mascotVisualState, value))
+                OnPropertyChanged(nameof(StillClip));
+        }
     }
-
-    public int StickerBurstLoopCount { get => _stickerBurstLoopCount; private set => SetProperty(ref _stickerBurstLoopCount, value); }
-    public MascotVisualState CurrentMascotVisualState { get => _mascotVisualState; private set => SetProperty(ref _mascotVisualState, value); }
     public MascotBubbleTone CurrentMascotBubbleTone { get => _mascotBubbleTone; private set => SetProperty(ref _mascotBubbleTone, value); }
     public bool MascotBubbleForced => CurrentMascotVisualState is MascotVisualState.ConflictAlert or MascotVisualState.EscalatedAlert
         or MascotVisualState.AutoHandling;
@@ -210,8 +192,6 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 
     public string? ApplyState(GuardStateSnapshot snapshot, AppConfig config)
     {
-        var previousMascotState = CurrentMascotVisualState;
-        var previousStatus = _lastSnapshot?.OverallStatus;
         var previousOutcome = _lastSnapshot?.ActiveOrRecentConflict?.Outcome;
         _lastSnapshot = snapshot;
         OnPropertyChanged(nameof(HasPreemptiveLocks));
@@ -257,12 +237,9 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
 
         // 同一事件从处置中变为已完成时重新计时；周期快照不延长展示时间。
         if (!ShouldShowWindow || IsPaused || incident is null || incident.RequiresUserAttention)
-            _collapseTimer.Stop();
+            _collapseAt = 0;
         else if (isNewIncident || incident.Outcome != previousOutcome)
-        {
-            _collapseTimer.Stop();
-            _collapseTimer.Start();
-        }
+            _collapseAt = Environment.TickCount64 + 7000;
 
         UpdateOverallVisuals(snapshot);
         IsLockedClickThrough = config.FloatingWindow.IsLockedClickThrough && !ShowAlertActionButtons;
@@ -281,12 +258,6 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         var presentation = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText);
         CurrentMascotBubbleTone = presentation.Tone;
         RefreshMascotHoverText();
-        if (CurrentMascotVisualState != previousMascotState)
-        {
-            StickerBurstLoopCount = 2;
-            CurrentStickerUri = _stickerPool.Next();
-        }
-
         if (!IsMiniMascotMode)
         {
             _lastAutoBubbleState = null;
@@ -312,24 +283,10 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         return newBubbleEvent ? presentation.Automatic : null;
     }
 
-    public void SetWindowVisible(bool visible)
-    {
-        if (_disposed)
-            return;
-
-        if (visible && IsPaused)
-            _uiTickTimer.Start();
-        else
-            _uiTickTimer.Stop();
-        if (!visible)
-            _collapseTimer.Stop();
-    }
-
     private void UpdateOverallVisuals(GuardStateSnapshot snapshot)
     {
         var incident = snapshot.ActiveOrRecentConflict;
-        bool showRecentAutoHandling = incident is { RequiresUserAttention: false } && _collapseTimer.IsEnabled;
-        UpdateSticker(snapshot, showRecentAutoHandling);
+        bool showRecentAutoHandling = incident is { RequiresUserAttention: false } && Environment.TickCount64 < _collapseAt;
 
         if (IsPaused && !HasUrgentAlert)
         {
@@ -407,98 +364,32 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         IsConflictForceTopmost = false;
     }
 
-    private void OnUiTick(object? sender, EventArgs e)
-    {
-        if (_lastSnapshot is null)
-        {
-            return;
-        }
-
-        if (IsPaused && !HasUrgentAlert)
-        {
-            UpdatePauseCountdownText(_lastSnapshot);
-            HeaderStatusText = "监控已暂停";
-        }
-    }
-
-    private void OnCollapse(object? sender, EventArgs e)
-    {
-        _collapseTimer.Stop();
-        if (_lastSnapshot is not null)
-        {
-            var previousMascotState = CurrentMascotVisualState;
-            UpdateOverallVisuals(_lastSnapshot);
-            CurrentMascotVisualState = MascotPresentationPolicy.Resolve(IsPaused && !HasUrgentAlert,
-                _lastSnapshot.OverallStatus == GuardOverallStatus.EscalatedAlert,
-                _lastSnapshot.OverallStatus == GuardOverallStatus.ConflictAlert,
-                _lastSnapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling && _lastSnapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess,
-                false,
-                HasForwardLocks(_lastSnapshot),
-                _lastSnapshot.SpecialNetwork.IsConnected,
-                _lastSnapshot.Vpn.State != VpnDetectionState.Off,
-                _lastSnapshot.PreemptiveLock.LockedFirewallRules.Any(rule => rule.Applied),
-                _lastSnapshot.PreemptiveLock.IsWiredIsolated);
-            CurrentMascotBubbleTone = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText).Tone;
-            IsStickerLoopForever = false;
-            if (previousMascotState != CurrentMascotVisualState)
-            {
-                StickerBurstLoopCount = 2;
-                CurrentStickerUri = _stickerPool.Next();
-            }
-        }
-        RefreshMascotHoverText();
-    }
-
     public string GetMascotPokeText(bool frequentPokes)
     {
         var presentation = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText);
         var lines = frequentPokes && CurrentMascotVisualState is not (MascotVisualState.Paused or MascotVisualState.ConflictAlert
             or MascotVisualState.EscalatedAlert or MascotVisualState.AutoHandling)
             ? MascotPresentationPolicy.FrequentPokes : presentation.Poke;
-        string line = PickMascotLine(lines.ToArray());
-        StickerBurstLoopCount = IsStickerLoopForever ? 2 : 1;
-        CurrentStickerUri = _stickerPool.Next();
-        return line;
+        return PickMascotLine(lines);
     }
 
-    private bool IsShowingAutoResult => _collapseTimer.IsEnabled
+    private bool IsShowingAutoResult => Environment.TickCount64 < _collapseAt
         && _lastSnapshot?.ActiveOrRecentConflict?.Outcome == ConflictResolutionOutcome.AutoClosedSuccess;
-
-    private bool IsHandlingAutomatically => _lastSnapshot?.OverallStatus == GuardOverallStatus.ConflictAutoHandling
-        && _lastSnapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess;
 
     private void RefreshMascotHoverText()
     {
         MascotHoverText = MascotPresentationPolicy.Get(CurrentMascotVisualState, PauseBadgeText).Hover;
     }
 
-    private string PickMascotLine(string[] lines)
+    private string PickMascotLine(IReadOnlyList<string> lines)
     {
-        int index = Random.Shared.Next(lines.Length);
-        if (lines[index] == _lastMascotLine && lines.Length > 1)
-            index = (index + Random.Shared.Next(1, lines.Length)) % lines.Length;
+        int index = Random.Shared.Next(lines.Count);
+        if (lines[index] == _lastMascotLine && lines.Count > 1)
+            index = (index + Random.Shared.Next(1, lines.Count)) % lines.Count;
         return RememberMascotLine(lines[index]);
     }
 
     private string RememberMascotLine(string line) => _lastMascotLine = line;
-
-    public void WakeMascotSticker()
-    {
-        if (!IsMiniMascotMode || IsStickerLoopForever) return;
-        StickerBurstLoopCount = Random.Shared.Next(1, 3);
-        CurrentStickerUri = _stickerPool.Next();
-    }
-
-    private void UpdateSticker(GuardStateSnapshot snapshot, bool showRecentAutoHandling)
-    {
-        bool isActiveAutoHandling = snapshot.OverallStatus == GuardOverallStatus.ConflictAutoHandling
-            && snapshot.ActiveOrRecentConflict?.Outcome != ConflictResolutionOutcome.AutoClosedSuccess;
-        bool alert = !IsPaused && (snapshot.OverallStatus is GuardOverallStatus.ConflictAlert or GuardOverallStatus.EscalatedAlert
-            || isActiveAutoHandling
-            || showRecentAutoHandling);
-        IsStickerLoopForever = alert;
-        if (IsStickerLoopForever) StickerBurstLoopCount = 2;
-    }
 
     private void UpdatePauseCountdownText(GuardStateSnapshot snapshot)
     {
@@ -531,19 +422,5 @@ public sealed class FloatingStatusViewModel : ObservableObject, IDisposable
         {
             // 无音频设备时静默忽略
         }
-    }
-
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _collapseTimer.Stop();
-        _collapseTimer.Tick -= OnCollapse;
-        _uiTickTimer.Stop();
-        _uiTickTimer.Tick -= OnUiTick;
     }
 }

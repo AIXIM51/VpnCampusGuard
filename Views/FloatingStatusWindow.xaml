@@ -36,12 +36,45 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="FloatingSubmenu" TargetType="MenuItem">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="Line" Background="{DynamicResource NoFill}" CornerRadius="5" Padding="12,7">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="›" Margin="12,0,0,0"/>
+                                    <ContentPresenter ContentSource="Header"/>
+                                </DockPanel>
+                            </Border>
+                            <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" Placement="Right"
+                                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                   PlacementTarget="{Binding ElementName=Line}">
+                                <Border Padding="5" Background="{DynamicResource OverlayBg}" CornerRadius="8"
+                                        BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Line" Property="Background" Value="{DynamicResource SelectedBg}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Window.ContextMenu>
         <ContextMenu x:Name="CardContextMenu"
                      DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
                      Opened="OnContextMenuOpened" Closed="OnContextMenuClosed">
+            <MenuItem x:Name="MiWiredIsolation" Header="一键隔离有线网" Click="OnMenuWiredIsolationClick"/>
+            <MenuItem x:Name="MiScan" Header="立即重新扫描" Click="OnMenuScanClick"/>
+            <MenuItem x:Name="MiUnlockNetwork" Header="急救：一键解除全部网络锁定" Click="OnMenuUnlockNetworkClick"/>
+            <Separator x:Name="MiNetworkSeparator"/>
             <MenuItem Header="打开主面板与设置" Click="OnMenuOpenMainClick"/>
             <MenuItem x:Name="MiDetails" Header="展开详情卡片" Click="OnToggleDetailsClick"
                       Visibility="{Binding IsMiniMascotMode, Converter={StaticResource BoolToVis}}"/>
@@ -58,90 +91,71 @@
                       Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True"
                       IsChecked="{Binding MascotBubbleEnabled, Mode=OneWay}" Click="OnMenuToggleMascotBubbleClick"
                       Visibility="{Binding IsMiniMascotMode, Converter={StaticResource BoolToVis}}"/>
-            <MenuItem Header="临时暂停监控 10 分钟" Click="OnMenuPause10Click"/>
-            <MenuItem x:Name="MiUnlockNetwork" Header="急救：一键解除全部网络锁定" Click="OnMenuUnlockNetworkClick"
-                      Visibility="{Binding HasPreemptiveLocks, Converter={StaticResource BoolToVis}}"/>
+            <MenuItem x:Name="MiGoldenSpin" Header="黄金回旋" Click="OnMenuGoldenSpinClick"/>
+            <MenuItem x:Name="MiMascotPreferences" Header="桌宠快捷设置" Style="{StaticResource FloatingSubmenu}">
+                <MenuItem Header="屏幕左右贴边半隐藏探头" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotEdgeDockEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="固定桌宠位置（按住 Shift 拖动）" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="IsPositionLocked" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="允许 Ctrl+滚轮直接缩放" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotWheelZoomEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="拖拽摇摆与任务栏着陆果冻回弹" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotPhysicsFeedbackEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="空闲时沿任务栏慢步溜达" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotTaskbarWalkEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="摸鱼头 / 戳鱼肚皮部位区分互动" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotBodyZoneInteractionEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="连戳触发「黄金回旋」转圈彩蛋" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotGoldenSpinEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="点击水泡音效" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotClickSoundEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="每满 1 小时冒泡轻提醒休息" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotHourlyCareEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="脚底网络防线状态微光" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotStatusGlowEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <MenuItem Header="在桌宠右键菜单显示网络快捷操作" Style="{StaticResource FloatingCheckMenuItem}" IsCheckable="True" Tag="MascotQuickNetworkMenuEnabled" Click="OnMenuMascotPreferenceClick"/>
+                <Separator/>
+                <MenuItem Header="桌宠大小" Style="{StaticResource FloatingSubmenu}">
+                    <MenuItem Header="缩小 5%" Click="OnMenuMascotSmallerClick"/>
+                    <MenuItem Header="放大 5%" Click="OnMenuMascotLargerClick"/>
+                    <MenuItem Header="重置 100%" Click="OnMenuMascotResetScaleClick"/>
+                </MenuItem>
+            </MenuItem>
+            <MenuItem x:Name="MiStandardPause" Header="临时暂停监控 10 分钟" Click="OnMenuPause10Click"/>
             <Separator/>
             <MenuItem Header="隐藏桌面悬浮窗" Click="OnMenuHideClick"/>
         </ContextMenu>
     </Window.ContextMenu>
 
     <Grid Margin="6">
-        <Grid x:Name="MiniMascotHost" Width="124" Height="124" Visibility="Collapsed"
+        <Grid x:Name="MiniMascotHost" Width="307.2" Height="192" Visibility="Collapsed"
               HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="{Binding WindowOpacity}"
               MouseEnter="OnMiniMouseEnter" MouseLeave="OnMiniMouseLeave"
-              MouseLeftButtonDown="OnMascotMouseLeftButtonDown">
-            <Ellipse Width="70" Height="12" VerticalAlignment="Bottom" Margin="0,0,0,10"
-                     IsHitTestVisible="False">
-                <Ellipse.Fill>
-                    <RadialGradientBrush>
-                        <GradientStop Color="#34000000" Offset="0"/>
-                        <GradientStop Color="#00000000" Offset="1"/>
-                    </RadialGradientBrush>
-                </Ellipse.Fill>
-            </Ellipse>
-            <!-- 透明像素也保留稳定的鼠标命中区。 -->
-            <Ellipse Width="108" Height="108" Fill="#01000000"/>
-            <Grid x:Name="MascotArtwork" Width="104" Height="104" RenderTransformOrigin=".5,.84">
+              MouseLeftButtonDown="OnMascotMouseLeftButtonDown" PreviewMouseWheel="OnMascotMouseWheel">
+            <Grid x:Name="DockVisual">
                 <Grid.RenderTransform>
-                    <TransformGroup>
-                        <ScaleTransform x:Name="PokeScale"/>
-                        <TranslateTransform x:Name="PokeLift"/>
-                    </TransformGroup>
+                    <TranslateTransform x:Name="DockSlide"/>
                 </Grid.RenderTransform>
-                <controls:LightweightGifImage x:Name="MiniSticker" Width="104" Height="104"
-                                              IsAnimationEnabled="False" EnableIdleWake="True" BurstLoopCount="{Binding StickerBurstLoopCount}"
-                                              GifUri="{Binding CurrentStickerUri}" LoopForever="{Binding IsStickerLoopForever}"
-                                              RenderOptions.BitmapScalingMode="HighQuality" IsHitTestVisible="True"/>
-            </Grid>
-            <Grid Width="22" Height="22" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                  Margin="0,0,4,9" IsHitTestVisible="False">
-                <Ellipse Fill="{DynamicResource StatusDanger}" Opacity="0">
-                    <Ellipse.Style>
-                        <Style TargetType="Ellipse">
-                            <Style.Triggers>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding ShowAlertActionButtons}" Value="True"/>
-                                        <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                    </MultiDataTrigger.Conditions>
-                                    <MultiDataTrigger.EnterActions>
-                                        <BeginStoryboard Name="MascotAlertPulse">
-                                            <Storyboard AutoReverse="True" RepeatBehavior="Forever">
-                                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From=".10" To=".36" Duration="0:0:0.55"/>
-                                            </Storyboard>
-                                        </BeginStoryboard>
-                                    </MultiDataTrigger.EnterActions>
-                                    <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="MascotAlertPulse"/></MultiDataTrigger.ExitActions>
-                                </MultiDataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Ellipse.Style>
+                <Ellipse x:Name="FootGlow" Width="90" Height="15" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Ellipse.RenderTransform>
+                        <TranslateTransform x:Name="GlowOffset" Y="54.666667"/>
+                    </Ellipse.RenderTransform>
                 </Ellipse>
-                <Ellipse Width="10" Height="10" Stroke="{DynamicResource FloatingBg}" StrokeThickness="1">
-                    <Ellipse.Style>
-                        <Style TargetType="Ellipse">
-                            <Setter Property="Fill" Value="{DynamicResource StatusSafe}"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding CurrentMascotBubbleTone}" Value="Locked"><Setter Property="Fill" Value="{DynamicResource StatusInfo}"/></DataTrigger>
-                                <DataTrigger Binding="{Binding CurrentMascotBubbleTone}" Value="Paused"><Setter Property="Fill" Value="{DynamicResource StatusWarning}"/></DataTrigger>
-                                <DataTrigger Binding="{Binding CurrentMascotBubbleTone}" Value="Alert"><Setter Property="Fill" Value="{DynamicResource StatusDanger}"/></DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Ellipse.Style>
-                </Ellipse>
+                <Grid x:Name="MascotArtwork" Width="120" Height="120" RenderTransformOrigin=".5,.5"
+                      Background="#01000000">
+                    <Grid.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="Facing"/>
+                            <ScaleTransform x:Name="BodyScale"/>
+                            <RotateTransform x:Name="SpinRotation"/>
+                            <RotateTransform x:Name="BodyTilt"/>
+                            <TranslateTransform x:Name="BodyLift"/>
+                        </TransformGroup>
+                    </Grid.RenderTransform>
+                    <controls:MascotSpritePlayer x:Name="MascotSprite" IsHitTestVisible="False"/>
+                </Grid>
+                <Border x:Name="MascotPauseBadge" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{DynamicResource FloatingBg}"
+                        CornerRadius="8" Padding="6,1" IsHitTestVisible="False"
+                        Visibility="{Binding IsPaused, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding MiniBadgeText}" Style="{StaticResource Mono}"
+                               Foreground="{DynamicResource StatusPaused}" FontSize="10"/>
+                </Border>
+                <Border x:Name="MascotClickThroughBadge" HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="0.78"
+                        Background="{DynamicResource ElevatedBg}" CornerRadius="8" Padding="4,1"
+                        Visibility="{Binding IsLockedClickThrough, Converter={StaticResource BoolToVis}}" IsHitTestVisible="False">
+                    <TextBlock Text="穿透" FontSize="9" Foreground="{DynamicResource TextSecondary}"/>
+                </Border>
             </Grid>
-            <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{DynamicResource FloatingBg}"
-                    CornerRadius="8" Padding="6,1" IsHitTestVisible="False"
-                    Visibility="{Binding IsPaused, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="{Binding MiniBadgeText}" Style="{StaticResource Mono}"
-                           Foreground="{DynamicResource StatusPaused}" FontSize="10"/>
-            </Border>
-            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="7,6,0,0" Opacity="0.74"
-                    Background="{DynamicResource ElevatedBg}" CornerRadius="8" Padding="4,1"
-                    Visibility="{Binding IsLockedClickThrough, Converter={StaticResource BoolToVis}}" IsHitTestVisible="False">
-                <TextBlock Text="穿透" FontSize="9" Foreground="{DynamicResource TextSecondary}"/>
-            </Border>
             <Button x:Name="MascotDetailsButton" Width="22" Height="21" Padding="0"
                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,24,8,0"
                     Visibility="Collapsed" Focusable="False"

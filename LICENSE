@@ -23,7 +23,9 @@ SOFTWARE.
 ---
 
 Third-Party Assets Notice:
-The animated sticker assets under `Assets/Stickers/` are NOT covered by the MIT
-License above. They are artwork by 可以叫我云大人 / 雾雪 and remain licensed under
-CC BY-NC 4.0 (Non-Commercial use only, attribution required). See
-`Assets/Stickers/NOTICE.txt` for full attribution and source links.
+The animated mascot sprite sheet assets under `Assets/Mascot/` are NOT covered
+by the MIT License above. Character OC「溟月」(大肥鱼 / 深深) is by artist 上善无形,
+derived from community desktop-pet animation repositories `PC2005-cloud/dsh-pet`
+and `MerZlin/dsh-pet-indesktop`, and remains under CC BY-NC / CC BY-NC-SA
+non-commercial terms (Non-Commercial use only, attribution required). See
+`Assets/Mascot/NOTICE.txt` for full attribution and source links.

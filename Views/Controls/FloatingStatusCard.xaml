@@ -17,36 +17,14 @@
         <Grid>
             <Border BorderBrush="{DynamicResource TopHighlight}" BorderThickness="0,1,0,0" Margin="-10,-10" CornerRadius="10" IsHitTestVisible="False"/>
             <!-- 红色冲突闪烁覆盖边框 -->
-            <Border x:Name="FlashBorder"
+            <Border Visibility="{Binding IsAlertFlashing, Converter={StaticResource BoolToVis}}"
                     Margin="-12,-10"
                     CornerRadius="12"
                     BorderBrush="{DynamicResource StatusDanger}"
                     BorderThickness="2"
                     IsHitTestVisible="False"
-                    Opacity="0">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsAlertFlashing}" Value="True"/>
-                                    <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                </MultiDataTrigger.Conditions>
-                                <MultiDataTrigger.EnterActions>
-                                    <BeginStoryboard Name="AlertFlashStoryboard">
-                                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
-                                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                                                             From="0.2" To="1.0" Duration="0:0:0.45"/>
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </MultiDataTrigger.EnterActions>
-                                <MultiDataTrigger.ExitActions>
-                                            <RemoveStoryboard BeginStoryboardName="AlertFlashStoryboard"/>
-                                </MultiDataTrigger.ExitActions>
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
+                    Opacity="0.7">
+
             </Border>
 
             <StackPanel>
@@ -60,32 +38,15 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Orientation="Horizontal">
-                        <controls:LightweightGifImage x:Name="CardSticker" Width="30" Height="30" Margin="0,0,6,0"
-                                                      Visibility="{Binding IsCompanion, ElementName=Card, Converter={StaticResource BoolToVis}}"
-                                                      IsAnimationEnabled="{Binding IsCompanion, ElementName=Card}" EnableIdleWake="False"
-                                                      RenderOptions.BitmapScalingMode="HighQuality"
-                                                      GifUri="{Binding CurrentStickerUri}" LoopForever="{Binding IsStickerLoopForever}"
-                                                      IsHitTestVisible="False">
-                            <controls:LightweightGifImage.Clip>
-                                <RectangleGeometry Rect="0,0,30,30" RadiusX="6" RadiusY="6"/>
-                            </controls:LightweightGifImage.Clip>
-                        </controls:LightweightGifImage>
+                        <controls:MascotSpritePlayer Width="30" Height="30" Margin="0,0,6,0"
+                                                     Visibility="{Binding IsCompanion, ElementName=Card, Converter={StaticResource BoolToVis}}"
+                                                     StillClip="{Binding StillClip}" IsHitTestVisible="False"/>
                         <Ellipse Width="8" Height="8" Margin="0,0,8,0">
                             <Ellipse.Style>
                                 <Style TargetType="Ellipse">
                                     <Setter Property="Fill" Value="{DynamicResource StatusSafe}"/>
                                     <Style.Triggers>
-                                        <Trigger Property="IsVisible" Value="True">
-                                            <Trigger.EnterActions>
-                                                <BeginStoryboard Name="CardStatusPulse">
-                                                    <Storyboard AutoReverse="True" RepeatBehavior="Forever">
-                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                                                                         From="1" To=".55" Duration="0:0:1.6"/>
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </Trigger.EnterActions>
-                                            <Trigger.ExitActions><RemoveStoryboard BeginStoryboardName="CardStatusPulse"/></Trigger.ExitActions>
-                                        </Trigger>
+
                                         <DataTrigger Binding="{Binding NetworkConnected}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusInfo}"/></DataTrigger>
                                         <DataTrigger Binding="{Binding IsPaused}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusPaused}"/></DataTrigger>
                                         <DataTrigger Binding="{Binding IsAlertFlashing}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusDanger}"/></DataTrigger>

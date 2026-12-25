@@ -47,7 +47,6 @@ public partial class App : WpfApplication
     private CancellationTokenSource? _watchdogSessionEnding;
     private IGuardCoordinator? _coordinator;
     private TrayIconManager? _trayIconManager;
-    private FloatingStatusViewModel? _floatingViewModel;
     private FloatingStatusWindow? _floatingWindow;
     private ForegroundWindowWatcher? _foregroundWatcher;
     private DispatcherTimer? _autoHideDebounce;
@@ -124,8 +123,7 @@ public partial class App : WpfApplication
                 return;
             ThemeManager.Apply(_coordinator.CurrentConfig.ThemeMode);
 
-            _floatingViewModel = new FloatingStatusViewModel();
-            _floatingWindow = new FloatingStatusWindow(_floatingViewModel);
+            _floatingWindow = new FloatingStatusWindow(new FloatingStatusViewModel());
             var floatingHandle = new WindowInteropHelper(_floatingWindow).EnsureHandle();
             _floatingWindow.InitializePlacement(_coordinator.CurrentConfig.FloatingWindow);
             _coordinator.SetFloatingWindowHandle(floatingHandle);
@@ -306,6 +304,17 @@ public partial class App : WpfApplication
         _floatingWindow.MiniMascotModeToggleRequested += SetMiniMascotMode;
         _floatingWindow.MascotBubbleToggleRequested += SetMascotBubbleEnabled;
         _floatingWindow.HideRequested += () => _ = UpdatePreferenceAsync(cfg => cfg.FloatingWindow.IsVisible = false);
+        _floatingWindow.MascotPreferenceRequested += update => UpdatePreferenceAsync(cfg => update(cfg.FloatingWindow));
+        _floatingWindow.ManualWiredIsolationRequested += isolated => _ = HandleManualWiredIsolationAsync(isolated);
+        _floatingWindow.ScanRequested += () => _mainViewModel.ForceScanCommand.Execute(null);
+        _mainViewModel.FloatingPreferencesChanged += () =>
+        {
+            if (_isShuttingDown) return;
+            var config = _coordinator.CurrentConfig;
+            var snapshot = _coordinator.CurrentSnapshot;
+            _floatingWindow.ApplyConfigAndSnapshot(snapshot, config);
+            _trayIconManager.UpdateState(snapshot, config, _floatingWindow.IsVisible);
+        };
 
         _trayIconManager.OpenMainWindowRequested += ShowOverview;
         _trayIconManager.OpenSettingsRequested += () =>
@@ -651,9 +660,10 @@ public partial class App : WpfApplication
 
             var config = _coordinator.CurrentConfig;
             RefreshOnboardingState();
-            _floatingWindow.ApplyConfigAndSnapshot(snapshot, config);
-            _mainViewModel.ApplySnapshot(snapshot);
-            _trayIconManager.UpdateState(snapshot, config, _floatingWindow.IsVisible);
+            var latest = _coordinator.CurrentSnapshot;
+            _floatingWindow.ApplyConfigAndSnapshot(latest, config);
+            _mainViewModel.ApplySnapshot(latest);
+            _trayIconManager.UpdateState(latest, config, _floatingWindow.IsVisible);
         });
     }
 
@@ -790,9 +800,6 @@ public partial class App : WpfApplication
         _trayIconManager?.Dispose();
         _trayIconManager = null;
 
-        _floatingViewModel?.Dispose();
-        _floatingViewModel = null;
-
         _floatingWindow?.ForceCloseWindow();
         _mainWindow?.ForceCloseWindow();
     }
@@ -816,7 +823,6 @@ public partial class App : WpfApplication
         catch (Exception ex) { _crashLogger.Write("Shutdown", ex, terminating: false); }
         _watchdog?.Dispose();
         _trayIconManager?.Dispose();
-        _floatingViewModel?.Dispose();
         if (_singleInstanceMutex is { } mutex)
         {
             ReleaseSingleInstance();

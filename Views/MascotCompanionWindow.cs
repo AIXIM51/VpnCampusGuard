@@ -306,10 +306,14 @@ internal sealed class MascotCompanionWindow : Window
             var center = _anchor.PointToScreen(new WpfPoint(_anchor.ActualWidth / 2, _anchor.ActualHeight / 2));
             var work = WinForms.Screen.FromPoint(new System.Drawing.Point((int)center.X, (int)center.Y)).WorkingArea;
             var dpi = VisualTreeHelper.GetDpi(_anchor);
-            var artLeft = center.X - 52 * dpi.DpiScaleX;
-            var artRight = center.X + 52 * dpi.DpiScaleX;
-            var artTop = center.Y - 52 * dpi.DpiScaleY;
-            var artBottom = center.Y + 52 * dpi.DpiScaleY;
+            var topLeft = _anchor.PointToScreen(new WpfPoint(0, 0));
+            var topRight = _anchor.PointToScreen(new WpfPoint(_anchor.ActualWidth, 0));
+            var bottomLeft = _anchor.PointToScreen(new WpfPoint(0, _anchor.ActualHeight));
+            var bottomRight = _anchor.PointToScreen(new WpfPoint(_anchor.ActualWidth, _anchor.ActualHeight));
+            var artLeft = Math.Min(Math.Min(topLeft.X, topRight.X), Math.Min(bottomLeft.X, bottomRight.X));
+            var artRight = Math.Max(Math.Max(topLeft.X, topRight.X), Math.Max(bottomLeft.X, bottomRight.X));
+            var artTop = Math.Min(Math.Min(topLeft.Y, topRight.Y), Math.Min(bottomLeft.Y, bottomRight.Y));
+            var artBottom = Math.Max(Math.Max(topLeft.Y, topRight.Y), Math.Max(bottomLeft.Y, bottomRight.Y));
             MaxWidth = Math.Floor(work.Width / dpi.DpiScaleX);
             MaxHeight = Math.Floor(work.Height / dpi.DpiScaleY);
             _layout.Measure(new System.Windows.Size(MaxWidth, MaxHeight));

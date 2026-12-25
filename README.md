@@ -1,11 +1,11 @@
 # VPN 与专门网络互斥卫士（VpnCampusGuard）
 
 ![AI Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-7C3AED)
-![Version](https://img.shields.io/badge/Version-v1.3.5-2563EB)
+![Version](https://img.shields.io/badge/Version-v1.4.0-2563EB)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0EA5E9)
 ![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
 ![License](https://img.shields.io/badge/Code%20License-MIT-10B981)
-![Assets](https://img.shields.io/badge/Stickers-CC%20BY--NC%204.0-F59E0B)
+![Assets](https://img.shields.io/badge/Mascot%20Assets-CC%20BY--NC--SA-F59E0B)
 
 > [!IMPORTANT]
 > **全 AI 生成声明（100% AI-Generated）**
@@ -21,7 +21,17 @@
 - **独立 5 步大白话交互新手指引**：面向首次使用且尚未配置校园网规则的前台启动用户自动居中弹出（已有规则老用户及 `--minimized` 静默自启不打扰），覆盖双防线原理、校园网自动识别/手动跳转、有线网自动软隔离说明与 VPN 进程补充、3 重防锁死救急说明及开机自启/双主题/大肥鱼小宠物即时开关；支持随时从主面板标题栏「新手引导」或系统托盘「再看一遍新手引导」单实例重开，支持 `Esc` 关闭并持久化 `HasCompletedOnboarding`。
 - **右下角常驻迷你状态悬浮窗**：跟随主题的半透明圆角卡片，注入 `WS_EX_TOOLWINDOW` 隐藏于 `Alt+Tab`，支持高 DPI 自适应贴靠与越界自动归位、左键拖拽记忆坐标、鼠标点击穿透锁定（`WS_EX_TRANSPARENT`）、冲突红框闪烁告警及快捷处置按钮。
 - **游戏 / 全屏与自定义软件自动屏蔽（免打扰）**：与桌宠模式统一管控，兼容并平滑迁移旧 `AutoHideOnFullscreen` 配置。融合前台全屏矩形检测与 `SHQueryUserNotificationState`（覆盖 D3D/Vulkan 独占全屏游戏、无边框全屏、视频全屏与演示模式），结合 UI 线程 `SetWinEventHook` 前台切窗轻量监听快速响应；支持多屏范围（任意屏幕 / 仅悬浮窗所在屏幕）、自定义隐藏软件名单（逐条可选「运行即隐藏」或「仅前台隐藏」，支持 `*`/`?` 通配符与从运行中软件勾选添加）及全屏排除白名单；隐藏期间同步隐藏悬浮窗/桌宠/气泡/详情卡片并彻底停止动画与轮换定时器（零渲染开销）；默认在需人工处理的严重冲突时突破屏蔽提醒，也可开启「免打扰期间彻底静默」完全不弹窗不响铃，并在托盘提示与主面板总览实时展示免打扰隐藏原因。
-- **迷你桌宠模式（大肥鱼）**：默认关闭，可在主面板、悬浮窗右键菜单或托盘右键菜单即时切换。开启后显示无边框透明 104×104 DIP 大肥鱼，从 6 张纯透明 GIF 动作池中无相邻重复轮换（`guard_escalated`、`guard_conflict`、`guard_handling`、`guard_standby`、`guard_campus`、`guard_idle`），并自动跳过黑屏/空帧/全屏闪帧选取清晰代表帧。平静态切态播 2 轮后静帧，随后每隔 30～55 秒随机唤醒自动轮换至另一动作播 1～2 轮；单击戳一戳触发弹性微跳、随机切换下一动作并弹出萌系大肥鱼台词；告警态持续循环提醒；隐藏或全屏避让时彻底停表零后台消耗。人物气泡支持深/浅双主题 4 档语义色圆点与柔和描边、最多 2 行自适应折行、贴顶时尖角自动上下翻转且左右贴边自动钳制；关闭日常气泡开关仅屏蔽平静态自动冒泡，紧急冲突/熔断/自动处置提醒仍保底提示。双击打开主面板，支持手动或告警自动展开旁边的 326 DIP 详情卡片。
+- **迷你桌宠模式（全身高清大肥鱼，9 项体验全可配置）**：默认关闭，可在主面板、悬浮窗右键菜单或系统托盘即时切换。内置 11 段统一包围盒与脚底基线对齐的 `180×180` 8-bit 半透明抗锯齿 PNG 精灵图集（`idle`、`drag`、`walk`、`turn`、`head_wave`、`head_happy`、`belly_laugh`、`belly_angry`、`random_bubble`、`random_sleep`、`alert_shock`），采用零新增依赖、零切帧堆分配的 `MascotSpritePlayer` 按需冻结复用播放；待机静帧及隐藏/游戏免打扰/标准卡片模式彻底停表（~0% CPU）。以下 9 项成熟桌宠体验均在「设置中心 → 悬浮窗与桌宠」（3 张清爽分组卡片）及桌宠右键「桌宠快捷设置」提供独立即时开关并持久化兼容旧配置：
+  1. **屏幕左右贴边半隐藏探头**（`MascotEdgeDockEnabled`）：拖至屏幕左右边缘 `<= 16 DIP` 自动吸附侧倾 `±38°` 藏半身探头，悬停或告警 200ms 探出，移开 3 秒缩回；关闭后保持直立全身常规贴边。
+  2. **固定桌宠位置**（`IsPositionLocked`）：开启后普通左键仅触发点击互动防误拖，按住 `Shift + 左键` 仍可临时拖动位置（同步暂停自动走动）。
+  3. **桌宠大小与 `Ctrl + 滚轮` 缩放**（`MascotScale` `75%–160%`、`MascotWheelZoomEnabled`）：等比缩放角色、脚底微光、贴边偏移与气泡/卡片锚点，支持设置滑块、一键重置 `100%` 及可选的桌宠上 `Ctrl + 滚轮` 无级缩放。
+  4. **拖拽摇摆与任务栏着陆果冻回弹**（`MascotPhysicsFeedbackEnabled`）：拖动切悬空动作、上提 `1.05×`、随水平拖速 `±14°` 柔性摆动（剧烈摇晃松手冒眩晕气泡），靠近任务栏顶边 `<= 26 DIP` 松手磁吸落座并做果冻挤压回弹。
+  5. **空闲时沿任务栏慢步溜达**（`MascotTaskbarWalkEnabled`）：栖息任务栏顶边且空闲时每隔 `45~90s` 沿任务栏左右慢步与张望（按方向水平翻转），悬停/告警/锁定即停。
+  6. **部位区分互动与「黄金回旋」彩蛋**（`MascotBodyZoneInteractionEnabled`、`MascotGoldenSpinEnabled`）：上半部（`<48%`）摸鱼头播挥手/开心动作与温顺台词，下半部戳肚皮播挠痒/傲娇动作与抗议台词；短时连戳 `>=4` 次或右键菜单可触发 360° 逐圈加速旋转彩蛋（`680ms → 200ms` 阻尼回正）。
+  7. **水泡点击音效**（`MascotClickSoundEnabled`）：点击异步播放内存动态合成的 `~55ms` 清脆正弦扫频水泡 PCM WAV，支持 `%USERPROFILE%\VpnCampusGuard\sounds\click.wav` 自定义替换（设置页提供一键打开音效目录），免打扰与贴边缩回态自动静音。
+  8. **每满 1 小时冒泡轻提醒休息**（`MascotHourlyCareEnabled`）：连续运行每满 60 分钟在可见且非免打扰/非告警时轻冒 4 秒淡出护眼喝水气泡，错过静默重置不轰炸。
+  9. **脚底防线状态微光 & 右键网络快捷项**（`MascotStatusGlowEnabled`、`MascotQuickNetworkMenuEnabled`）：脚底微光随状态切换自然翠绿、事前锁/有线软隔离**冰蓝护盾微光**、暂停琥珀与告警警示红呼吸（关闭时为静态中性淡阴影）；右键顶部可选显示「一键隔离有线网 / 恢复有线网通行」「立即重新扫描」与解锁快捷项。
+  - 人物气泡继续支持深/浅双主题 4 档语义色圆点与柔和描边、自适应折行与贴顶翻转；关闭日常气泡仅屏蔽平静态自动冒泡，紧急冲突/熔断/自动处置提醒仍保底提示，支持手动或告警自动展开旁边 326 DIP 详情卡片。
 - **系统托盘模块**：GDI+ 代码自绘多色盾牌状态图标，提供主面板入口、「打开设置…」直达入口、深浅主题切换、浮窗显隐/穿透切换、事后兜底策略切换、暂停 10/30/60 分钟与恢复、一键隔离有线网/恢复有线网通行、代理急救清理、一键解除全部网络锁定、免 UAC 计划任务自启、检查更新及退出。
 - **双向事前零暴露网络锁定（主防线，默认启用）**：
   - **防开 VPN 时误连校园网（不断网线软隔离与热点自动分流）**：VPN 开启期间提前通过 `netsh wlan` 过滤精确校园网 SSID（自动跳过 `*`/`?` 通配符并提示）；针对物理有线网口采用 **WFP 原生动态会话单接口双栈全协议软隔离（覆盖 ALE 与传输层新旧连接，仅豁免 IPv4 DHCP `UDP 68↔67` 续租）+ IPv4/IPv6 路由跃点 `9999` 降级 + `DnsFlushResolverCache` 刷新 DNS**——插着有线校园网并连手机热点开 VPN 时，无需拔网线、不禁用物理网卡、不掉校园网网页认证登录态，自动将系统与 VPN 流量无感切至无线热点且不误杀 VPN；仅用无线网络开 VPN 时对闲置物理有线口自动预置软隔离防误插网线；仅用普通家用有线网跑 VPN 时不误隔离；同时在主界面快捷区与系统托盘提供 **「一键隔离有线网 / 恢复有线网通行」** 手动开关。硬件级自动识别物理有线以太网卡（单有线网口免勾选开箱即用，仅多有线网口时提供目标下拉框）。
@@ -67,6 +77,7 @@
 
 | 版本号 | 发布日期 | 变更摘要 |
 | --- | --- | --- |
+| `v1.4.0` | 2026-12-25 | **新增**：桌宠全面升级为「全身高清无锯齿大肥鱼精灵图集 + 9 项全可配置成熟桌宠体验」——内置 11 段统一包围盒与脚底基线对齐的 `180×180` 8-bit 半透明抗锯齿 PNG 精灵图集（`Assets/Mascot/*.png`，合计 2.47 MB）与零新增依赖、零切帧堆分配的 `MascotSpritePlayer` 播放器；新增并持久化 9 项独立可配置桌宠功能：屏幕左右贴边半隐藏探头（`±38°`）、固定位置（支持 `Shift+左键` 临时拖动）、尺寸滑块（`75%–160%`）与 `Ctrl+滚轮` 缩放、拖拽摇摆（`±14°`）与任务栏着陆果冻回弹、空闲沿任务栏慢步溜达（含转身与水平翻转）、摸鱼头/戳肚皮部位区分互动与连戳「黄金回旋」转圈彩蛋、内存动态合成水泡点击音效（支持 `%USERPROFILE%\VpnCampusGuard\sounds\click.wav` 自定义替换）、每满 1 小时冒泡轻提醒休息、脚底防线状态微光（含事前锁/有线软隔离冰蓝护盾微光）与桌宠右键网络快捷操作。<br>**优化**：「设置中心 → 悬浮窗与桌宠」重构为 3 张清爽分组卡片，全部桌宠设置即时保存且与右键菜单双向同步，未开启桌宠模式时自动置灰提示；待机静帧、隐藏、游戏免打扰与标准卡片模式彻底停表（~0% CPU）；伴生气泡与详情卡片锚点随缩放自适应对齐；新增 7 组精灵图集、配置向后兼容、9 项开关双分支与 WAV 头单元测试（53/53 全通过）。<br>**变更**：移除旧版 6 张表情包 `Assets/Stickers/*.gif`，更新 `Assets/Mascot/NOTICE.txt` 与 `LICENSE` 非商用署名声明（角色 OC「溟月」画师上善无形，源自 `PC2005-cloud/dsh-pet` 与 `MerZlin/dsh-pet-indesktop`，CC BY-NC / CC BY-NC-SA）。 |
 | `v1.3.5` | 2026-12-24 | **修复**：修正 `Native/IpHelperNative.cs` 中 `MIB_IPINTERFACE_ROW` 的 `SitePrefixLength`（`144`）与 `Metric`（`148`）字节偏移，彻底解决将链路 MTU（`NlMtu`，`152`）误读为接口跃点导致有线软隔离校验失败并反复回滚的问题。<br>**优化**：为有线接口软隔离与解锁增加按网卡指数退避冷却（`5s → 15s → 30s → 60s`）及详细 Win32 跃点错误诊断，杜绝 `NotifyIpInterfaceChange` 引发的 ~200ms 自激刷屏循环（手动切换、改配置或全解锁时即时清零冷却）；补充 `MIB_IPINTERFACE_ROW` ABI 断言、Loopback 跃点实机读回校验与退避回归测试。 |
 | `v1.3.3` | 2026-12-24 | **新增**：基于原生 WFP 动态会话的「不断网线有线软隔离与双网热点自动分流」——按物理有线网卡接口在 `ALE_AUTH_CONNECT/RECV_ACCEPT_V4/V6` 与 `OUTBOUND/INBOUND_TRANSPORT_V4/V6` 层阻断新旧连接与非 DHCP 流量（无视系统防火墙开关），仅放行 IPv4 `UDP 68↔67` DHCP 续租保持网线在线与校园网网页认证不掉线；联动 IPv4/IPv6 路由跃点 `9999` 降级与无痕恢复、写前原子账本、离线急救脚本更新及 `DnsFlushResolverCache` DNS 刷新（`Native/DnsNative.cs`）；新增双网热点自动分流（插有线校园网并连手机热点开 VPN 时自动软隔离有线口、不杀 VPN、不锁 VPN 进程），并在主界面快捷区与系统托盘新增「一键隔离有线网 / 恢复有线网通行」手动开关。<br>**优化**：全面简化有线网口设置、新手引导第 3 步与大肥鱼桌宠提示——移除旧版“禁用物理有线网卡”“拔线即锁口”弹窗状态机与 5 列受管控网卡表格，硬件级自动识别物理有线网卡，单有线口免勾选开箱即用，仅多有线口时展示简洁目标下拉框。<br>**修复**：向后兼容旧版 `config.json` 与 `network_lock_state.json`，老用户升级首次启动自动一次性恢复旧账本遗留的 `admin=disabled` 禁用有线网卡并清理历史残留。 |
 | `v1.3.2` | 2026-12-22 | **优化**：连校园网时禁止已知 VPN 联网的底层执行器由 `netsh advfirewall` 防火墙规则升级为 Windows 原生 WFP（`fwpuclnt.dll`）动态会话内核过滤——在 `ALE_AUTH_CONNECT_V4/V6` 层对已知 VPN 程序下发 IPv4/IPv6 硬阻断，不再依赖 Windows Defender 防火墙的公用/专用/域开关（防火墙全部关闭时仍生效，仅需 `BFE` 服务运行）；规则仅存于内核内存，离开校园网、暂停监控、一键解除或退出时立即移除，进程退出或崩溃由系统内核自动销毁，永不残留锁死，且不再为其读写 `network_lock_state.json` 与急救脚本。<br>**新增**：`Native/WfpNative.cs`（动态会话、专属高权重子层、事务保护、`SafeHandle` 句柄管理与原生内存安全释放）；磁盘上已不存在的 VPN 路径自动跳过且不影响其余路径；管理员实机 WFP 内核拦截与恢复联动测试及 x64 结构体布局断言。<br>**修复**：升级后首次巡检自动一次性清理旧版本遗留的 `VpnCampusGuard_BlockVpn_*` 防火墙规则并从账本移除，老用户无历史残留。 |
@@ -109,7 +120,7 @@ VpnCampusGuard/
 │   └── VpnCampusGuard.iss                     # 参数化安装、静默覆盖升级与安全卸载清理脚本
 ├── App.xaml / App.xaml.cs                     # 单实例入口、三层异常兜底、看门狗启动分流与优雅退出
 ├── Assets/
-│   ├── Stickers/                              # 6 张纯透明内嵌大肥鱼 GIF 与 NOTICE.txt
+│   ├── Mascot/                                # 11 张 180×180 8-bit 抗锯齿全身大肥鱼 PNG 精灵图集与 NOTICE.txt
 │   └── VpnCampusGuard.ico                     # 7 尺寸（16–256px）Linear 暗黑科技风应用图标
 ├── Contracts/                                 # 前后端共享契约与配置/状态模型
 │   ├── AppConfig.cs
@@ -166,16 +177,17 @@ VpnCampusGuard/
 ├── ViewModels/                                # MVVM 视图模型
 │   ├── FloatingStatusViewModel.cs
 │   ├── MainWindowViewModel.cs
-│   ├── MascotPresentationPolicy.cs            # 桌宠 10 状态萌系大肥鱼台词、4 档语义色与气泡保底策略
-│   ├── MascotStickerPool.cs                   # 6 张纯透明大肥鱼贴图无相邻重复轮换池
+│   ├── MascotInteractionPolicy.cs             # 9 项可配置桌宠交互、贴边、物理摇摆、慢步与微光纯逻辑策略
+│   ├── MascotPresentationPolicy.cs            # 桌宠 11 状态萌系大肥鱼台词、4 档语义色与气泡保底策略
 │   ├── ObservableObject.cs
 │   ├── OnboardingViewModel.cs                 # 独立 5 步大白话新手指引视图模型
 │   └── UpdateDialogViewModel.cs               # 独立「发现新版本」更新弹窗视图模型
 ├── Views/                                     # 悬浮窗、单窗口双视图主面板、新手引导与交互选择器弹窗
-│   ├── Controls/LightweightGifImage.cs        # 零第三方依赖的 WPF GIF 播放控件
+│   ├── Controls/MascotSpritePlayer.cs         # 零第三方依赖、零切帧堆分配的 PNG 精灵图集播放器与 11 动作目录
+│   ├── Controls/MascotClickSound.cs           # 内存动态合成水泡 PCM WAV 音效与自定义 click.wav 校验播放器
 │   ├── Controls/FloatingStatusCard.xaml / .cs # 标准卡片与桌宠详情共用视图
-│   ├── Controls/SettingsWorkspaceView.xaml / .cs # 内嵌 3 大组 8 分类「设置中心」工作区视图（含「← 返回总览」与保存底栏）
-│   ├── FloatingStatusWindow.xaml / .cs
+│   ├── Controls/SettingsWorkspaceView.xaml / .cs # 内嵌 3 大组 8 分类「设置中心」工作区视图（含桌宠 3 组卡片与「← 返回总览」底栏）
+│   ├── FloatingStatusWindow.xaml / .cs / .Mascot.cs # 状态悬浮窗与全身桌宠交互引擎（贴边/物理/漫步/部位/回旋/微光）
 │   ├── MascotCompanionWindow.cs                # 桌宠气泡及详情浮层
 │   ├── MainWindow.xaml / .cs                  # 单窗口双视图主窗口（默认「状态总览」仪表盘 ↔ 原地切换「设置中心」，含未保存草稿拦截）
 │   ├── NetworkCaptureDialog.xaml / .cs
@@ -185,6 +197,7 @@ VpnCampusGuard/
 ├── Tests/                                     # 零 NuGet 依赖核心逻辑与防锁死状态机单元测试
 │   ├── VpnCampusGuard.Tests.csproj
 │   ├── Program.cs
+│   ├── MascotFeatureTests.cs                  # 精灵图集、9 项可配置桌宠开关分支、音效 WAV 头与即时偏好单元测试
 │   └── UpdateTests.cs                         # SemVer、多源故障转移、防投毒强校验与原地替换回滚测试
 └── dist/
     ├── app/                                   # 标准目录拆分自包含应用文件（VpnCampusGuard.exe + .NET 8 运行库）
@@ -196,4 +209,4 @@ VpnCampusGuard/
 ## 开源协议与素材署名
 
 - **程序源代码**：采用 [MIT License](LICENSE) 开源（**全 AI 生成**）。
-- **大肥鱼动态表情素材（`Assets/Stickers/`）**：原作者为 **可以叫我云大人 / 雾雪**，遵循 **CC BY-NC 4.0** 协议（**仅限非商用，须保留署名**），不包含在上述 MIT 源码授权范围内。完整署名与来源链接见 [Assets/Stickers/NOTICE.txt](Assets/Stickers/NOTICE.txt)。
+- **大肥鱼全身动画素材（`Assets/Mascot/`）**：角色 OC「溟月」出自画师 **上善无形**，衍生整理自社区开源桌宠仓库 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 与 [MerZlin/dsh-pet-indesktop](https://github.com/MerZlin/dsh-pet-indesktop)（`assets/characters/shenshen/videos/`），遵循 **CC BY-NC / CC BY-NC-SA** 非商用协议（**仅限个人非商业使用，须保留署名与来源**），不包含在上述 MIT 源码授权范围内。完整署名与来源链接见 [Assets/Mascot/NOTICE.txt](Assets/Mascot/NOTICE.txt)。

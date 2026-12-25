@@ -13,7 +13,7 @@
     <AssemblyName>VpnCampusGuard</AssemblyName>
     <RootNamespace>VpnCampusGuard</RootNamespace>
     <StartupObject>VpnCampusGuard.Program</StartupObject>
-    <VersionPrefix>1.3.5</VersionPrefix>
+    <VersionPrefix>1.4.0</VersionPrefix>
     <VersionSuffix></VersionSuffix>
     <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
     <FileVersion>$(VersionPrefix).0</FileVersion>
@@ -30,7 +30,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="VpnCampusGuard.Tests" />
     <Resource Include="Assets\VpnCampusGuard.ico" />
-    <Resource Include="Assets\Stickers\*.gif" />
+    <Resource Include="Assets\Mascot\*.png" />
   </ItemGroup>
 
 </Project>

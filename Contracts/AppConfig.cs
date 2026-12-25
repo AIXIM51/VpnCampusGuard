@@ -162,6 +162,8 @@ public sealed class AppConfig
         DebounceConfirmMs = Math.Clamp(DebounceConfirmMs, 300, 500);
         FloatingWindow ??= new FloatingWindowSettings();
         FloatingWindow.Opacity = Math.Clamp(FloatingWindow.Opacity, 0.35, 1.0);
+        FloatingWindow.MascotScale = double.IsNaN(FloatingWindow.MascotScale) || double.IsInfinity(FloatingWindow.MascotScale)
+            ? 1.0 : Math.Clamp(FloatingWindow.MascotScale, 0.75, 1.60);
         _autoHideOnFullscreen = AutoHide.HideOnFullscreenOrGame;
         AutoHide.FullscreenScope = Enum.IsDefined(AutoHide.FullscreenScope)
             ? AutoHide.FullscreenScope : FullscreenHideScope.AnyScreen;
@@ -291,6 +293,8 @@ internal static class NetworkLockTarget
 
 public sealed class FloatingWindowSettings
 {
+    internal FloatingWindowSettings Copy() => (FloatingWindowSettings)MemberwiseClone();
+
     public bool IsVisible { get; set; } = true;
 
     public bool IsLockedClickThrough { get; set; } = false;
@@ -298,6 +302,19 @@ public sealed class FloatingWindowSettings
     public bool MiniMascotMode { get; set; } = false;
 
     public bool MascotBubbleEnabled { get; set; } = true;
+
+    public bool MascotEdgeDockEnabled { get; set; } = true;
+    public bool IsPositionLocked { get; set; } = false;
+    public double MascotScale { get; set; } = 1.0;
+    public bool MascotWheelZoomEnabled { get; set; } = true;
+    public bool MascotPhysicsFeedbackEnabled { get; set; } = true;
+    public bool MascotTaskbarWalkEnabled { get; set; } = true;
+    public bool MascotBodyZoneInteractionEnabled { get; set; } = true;
+    public bool MascotGoldenSpinEnabled { get; set; } = true;
+    public bool MascotClickSoundEnabled { get; set; } = true;
+    public bool MascotHourlyCareEnabled { get; set; } = true;
+    public bool MascotStatusGlowEnabled { get; set; } = true;
+    public bool MascotQuickNetworkMenuEnabled { get; set; } = true;
 
     public double Opacity { get; set; } = 0.92;
 

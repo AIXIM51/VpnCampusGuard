@@ -152,7 +152,7 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             if (e.PropertyName is nameof(SpecialNetworkEnabled) or nameof(IsTrafficTakeoverMode) or nameof(IsProcessPresenceMode)
                 or nameof(DetectSystemProxy) or nameof(DetectVirtualAdapters) or nameof(DetectProcesses)
-                or nameof(PlayAlertSound) or nameof(FloatingOpacity)
+                or nameof(PlayAlertSound)
                 or nameof(HideOnFullscreenOrGame) or nameof(EnableCustomBlockList) or nameof(FullscreenScope)
                 or nameof(SilenceUrgentAlertsDuringAutoHide) or nameof(ExcludedFullscreenProcessesText)
                 or nameof(PollingIntervalSeconds) or nameof(DebounceConfirmMs) or nameof(KeepAliveWatchdogEnabled))
@@ -820,11 +820,103 @@ public sealed class MainWindowViewModel : ObservableObject
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(FloatingOpacityPercentText));
                 _previewFloatingOpacityAction(clamped);
+                _ = UpdatePreferenceAsync(config => config.FloatingWindow.Opacity = clamped);
             }
         }
     }
 
     public string FloatingOpacityPercentText => $"{(int)Math.Round(FloatingOpacity * 100)}%";
+
+    private void SetFloatingPreference<T>(T value, Func<FloatingWindowSettings, T> get, Action<FloatingWindowSettings, T> set,
+        [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(get(_workingConfig.FloatingWindow), value)) return;
+        set(_workingConfig.FloatingWindow, value);
+        OnPropertyChanged(property);
+        _ = UpdatePreferenceAsync(config => set(config.FloatingWindow, value));
+    }
+
+    public double MascotScale
+    {
+        get => _workingConfig.FloatingWindow.MascotScale;
+        set
+        {
+            SetFloatingPreference(MascotInteractionPolicy.ClampScale(value), f => f.MascotScale, (f, v) => f.MascotScale = v);
+            OnPropertyChanged(nameof(MascotScalePercentText));
+        }
+    }
+
+    public string MascotScalePercentText => $"{MascotScale:P0}";
+
+    public bool MascotEdgeDockEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotEdgeDockEnabled;
+        set => SetFloatingPreference(value, f => f.MascotEdgeDockEnabled, (f, v) => f.MascotEdgeDockEnabled = v);
+    }
+
+    public bool IsPositionLocked
+    {
+        get => _workingConfig.FloatingWindow.IsPositionLocked;
+        set => SetFloatingPreference(value, f => f.IsPositionLocked, (f, v) => f.IsPositionLocked = v);
+    }
+
+    public bool MascotWheelZoomEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotWheelZoomEnabled;
+        set => SetFloatingPreference(value, f => f.MascotWheelZoomEnabled, (f, v) => f.MascotWheelZoomEnabled = v);
+    }
+
+    public bool MascotPhysicsFeedbackEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotPhysicsFeedbackEnabled;
+        set => SetFloatingPreference(value, f => f.MascotPhysicsFeedbackEnabled, (f, v) => f.MascotPhysicsFeedbackEnabled = v);
+    }
+
+    public bool MascotTaskbarWalkEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotTaskbarWalkEnabled;
+        set => SetFloatingPreference(value, f => f.MascotTaskbarWalkEnabled, (f, v) => f.MascotTaskbarWalkEnabled = v);
+    }
+
+    public bool MascotBodyZoneInteractionEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotBodyZoneInteractionEnabled;
+        set => SetFloatingPreference(value, f => f.MascotBodyZoneInteractionEnabled, (f, v) => f.MascotBodyZoneInteractionEnabled = v);
+    }
+
+    public bool MascotGoldenSpinEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotGoldenSpinEnabled;
+        set => SetFloatingPreference(value, f => f.MascotGoldenSpinEnabled, (f, v) => f.MascotGoldenSpinEnabled = v);
+    }
+
+    public bool MascotClickSoundEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotClickSoundEnabled;
+        set => SetFloatingPreference(value, f => f.MascotClickSoundEnabled, (f, v) => f.MascotClickSoundEnabled = v);
+    }
+
+    public bool MascotHourlyCareEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotHourlyCareEnabled;
+        set => SetFloatingPreference(value, f => f.MascotHourlyCareEnabled, (f, v) => f.MascotHourlyCareEnabled = v);
+    }
+
+    public bool MascotStatusGlowEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotStatusGlowEnabled;
+        set => SetFloatingPreference(value, f => f.MascotStatusGlowEnabled, (f, v) => f.MascotStatusGlowEnabled = v);
+    }
+
+    public bool MascotQuickNetworkMenuEnabled
+    {
+        get => _workingConfig.FloatingWindow.MascotQuickNetworkMenuEnabled;
+        set => SetFloatingPreference(value, f => f.MascotQuickNetworkMenuEnabled, (f, v) => f.MascotQuickNetworkMenuEnabled = v);
+    }
+
+    public event Action? FloatingPreferencesChanged;
+
+    public void OpenMascotSoundDirectory() => OpenDirectory(Views.Controls.MascotClickSound.DirectoryPath, "桌宠音效目录");
 
     public int PollingIntervalSeconds
     {
@@ -1038,15 +1130,28 @@ public sealed class MainWindowViewModel : ObservableObject
             mutator(config);
             var result = await _coordinator.UpdateConfigAsync(config);
             var saved = _coordinator.CurrentConfig;
-            _workingConfig.FloatingWindow.IsVisible = saved.FloatingWindow.IsVisible;
-            _workingConfig.FloatingWindow.IsLockedClickThrough = saved.FloatingWindow.IsLockedClickThrough;
-            _workingConfig.FloatingWindow.MiniMascotMode = saved.FloatingWindow.MiniMascotMode;
-            _workingConfig.FloatingWindow.MascotBubbleEnabled = saved.FloatingWindow.MascotBubbleEnabled;
+            _workingConfig.FloatingWindow = saved.FloatingWindow.Copy();
             _workingConfig.HasCompletedOnboarding = saved.HasCompletedOnboarding;
             OnPropertyChanged(nameof(FloatingVisible));
             OnPropertyChanged(nameof(FloatingLockedClickThrough));
             OnPropertyChanged(nameof(FloatingMiniMascotMode));
             OnPropertyChanged(nameof(MascotBubbleEnabled));
+            OnPropertyChanged(nameof(FloatingOpacity));
+            OnPropertyChanged(nameof(FloatingOpacityPercentText));
+            OnPropertyChanged(nameof(MascotScale));
+            OnPropertyChanged(nameof(MascotScalePercentText));
+            OnPropertyChanged(nameof(MascotEdgeDockEnabled));
+            OnPropertyChanged(nameof(IsPositionLocked));
+            OnPropertyChanged(nameof(MascotWheelZoomEnabled));
+            OnPropertyChanged(nameof(MascotPhysicsFeedbackEnabled));
+            OnPropertyChanged(nameof(MascotTaskbarWalkEnabled));
+            OnPropertyChanged(nameof(MascotBodyZoneInteractionEnabled));
+            OnPropertyChanged(nameof(MascotGoldenSpinEnabled));
+            OnPropertyChanged(nameof(MascotClickSoundEnabled));
+            OnPropertyChanged(nameof(MascotHourlyCareEnabled));
+            OnPropertyChanged(nameof(MascotStatusGlowEnabled));
+            OnPropertyChanged(nameof(MascotQuickNetworkMenuEnabled));
+            FloatingPreferencesChanged?.Invoke();
             if (syncConflict)
             {
                 _savedConflictMode = _workingConfig.ConflictMode = saved.ConflictMode;
@@ -1472,12 +1577,7 @@ public sealed class MainWindowViewModel : ObservableObject
             draft.ThemeMode = latest.ThemeMode;
             draft.AutoStartEnabled = latest.AutoStartEnabled;
             draft.HasCompletedOnboarding = latest.HasCompletedOnboarding;
-            draft.FloatingWindow.CustomLeft = latest.FloatingWindow.CustomLeft;
-            draft.FloatingWindow.CustomTop = latest.FloatingWindow.CustomTop;
-            draft.FloatingWindow.IsVisible = latest.FloatingWindow.IsVisible;
-            draft.FloatingWindow.IsLockedClickThrough = latest.FloatingWindow.IsLockedClickThrough;
-            draft.FloatingWindow.MiniMascotMode = latest.FloatingWindow.MiniMascotMode;
-            draft.FloatingWindow.MascotBubbleEnabled = latest.FloatingWindow.MascotBubbleEnabled;
+            draft.FloatingWindow = latest.FloatingWindow;
             draft.SpecialNetwork.Rules = SpecialNetworkRules.Select(r => r.ToModel()).ToList();
             draft.VpnDetection.ProcessRules = ProcessRules.Select(p => p.ToModel()).ToList();
             draft.AutoHide.CustomBlockRules = AutoHideRules.Select(rule => rule.ToModel()).ToList();

@@ -25,6 +25,9 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
         };
     }
 
+    private void OnResetMascotScaleClick(object sender, RoutedEventArgs e) => ViewModel.MascotScale = 1.0;
+    private void OnOpenMascotSoundDirectoryClick(object sender, RoutedEventArgs e) => ViewModel.OpenMascotSoundDirectory();
+
     private void RevealSelectedTab(bool focus = false)
     {
         // 等折叠的导航栏完成布局后，再滚动到快捷入口指定的分类。

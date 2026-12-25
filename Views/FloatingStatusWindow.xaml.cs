@@ -26,7 +26,7 @@ public partial class FloatingStatusWindow : Window
     private const long WsExToolWindow = 0x00000080;
     private const long WsExNoActivate = 0x08000000;
     private const double DefaultEdgeMargin = 12.0;
-    private const double MiniWindowSize = 124 + 2 * 6;
+    private const double WindowPadding = 6;
     private const double CardWindowWidth = 326 + 2 * 6;
 
     [DllImport("user32.dll")]
@@ -45,7 +45,6 @@ public partial class FloatingStatusWindow : Window
     private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     private readonly FloatingStatusViewModel _viewModel;
-    private readonly DispatcherTimer _singleClickTimer;
     private readonly DispatcherTimer _noticeTimer;
     private readonly double _positionDpiScale = GetDpiForSystem() / 96.0;
     private double? _savedLeft;
@@ -66,17 +65,11 @@ public partial class FloatingStatusWindow : Window
     private MascotCompanionWindow? _bubbleWindow;
     private MascotCompanionWindow? _detailsWindow;
     private bool _timedNotice;
-    private double _miniMeasuredWidth = MiniWindowSize;
-    private double _miniMeasuredHeight = MiniWindowSize;
     private WpfPoint? _dragStart;
-    private long _lastPokeAt;
-    private int _pokeCount;
 
     public FloatingStatusWindow(FloatingStatusViewModel viewModel)
     {
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
-        _singleClickTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(230) };
-        _singleClickTimer.Tick += OnSingleClick;
         _noticeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(4.2) };
         _noticeTimer.Tick += OnNoticeExpired;
 
@@ -84,7 +77,8 @@ public partial class FloatingStatusWindow : Window
         DataContext = _viewModel;
         RootCard.UnlockNetworkRequested += (_, _) => UnlockNetworkRequested?.Invoke();
         _viewModel.PropertyChanged += OnStatusChanged;
-        MiniSticker.IdleWakeRequested += OnStickerIdleWakeRequested;
+        InitializeMascotExperience();
+        ResizeMascot();
         SourceInitialized += (_, _) => SetExtendedStyles(new WindowInteropHelper(this).Handle, _effectiveClickThrough);
         Loaded += (_, _) => EnsureValidPosition();
         SizeChanged += OnSizeChanged;
@@ -94,7 +88,7 @@ public partial class FloatingStatusWindow : Window
         MouseLeave += (_, _) => { if (!_isMascotLayout) _dragStart = null; };
         PreviewMouseMove += OnWindowMouseMove;
         PreviewMouseLeftButtonUp += OnWindowMouseLeftButtonUp;
-        LostMouseCapture += (_, _) => { if (!IsMouseCaptured && _isMascotLayout) _dragStart = null; };
+        LostMouseCapture += (_, _) => { if (_mascotPress is not null) FinishMascotDrag(commit: true, click: false); };
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
     }
@@ -108,11 +102,15 @@ public partial class FloatingStatusWindow : Window
     public event Action<bool>? MiniMascotModeToggleRequested;
     public event Action<bool>? MascotBubbleToggleRequested;
     public event Action? HideRequested;
+    public event Func<Action<FloatingWindowSettings>, Task>? MascotPreferenceRequested;
+    public event Action<bool>? ManualWiredIsolationRequested;
+    public event Action? ScanRequested;
 
     public void InitializePlacement(FloatingWindowSettings settings)
     {
         _savedLeft = settings.CustomLeft;
         _savedTop = settings.CustomTop;
+        ApplyMascotPreferences(settings, false);
         ApplyLayout(settings.MiniMascotMode);
         EnsureValidPosition();
     }
@@ -154,6 +152,7 @@ public partial class FloatingStatusWindow : Window
         if ((_viewModel.IsPaused && !wasPaused) || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
             ClearNotice();
 
+        ApplyMascotPreferences(config.FloatingWindow, snapshot.IsAutoHiddenByApp);
         RefreshPresentation();
         _bubbleWindow?.RefreshTone();
         if (notice is not null)
@@ -171,6 +170,9 @@ public partial class FloatingStatusWindow : Window
 
     public void ResetToDefaultCorner(bool notifyPersist = true)
     {
+        StopWalk();
+        ClearDock();
+        _walkCenter = null;
         _savedLeft = null;
         _savedTop = null;
         EnsureValidPosition();
@@ -196,10 +198,8 @@ public partial class FloatingStatusWindow : Window
         _isClosing = true;
         SuspendMascot();
         CloseCompanions();
-        _singleClickTimer.Tick -= OnSingleClick;
         _noticeTimer.Tick -= OnNoticeExpired;
         _viewModel.PropertyChanged -= OnStatusChanged;
-        MiniSticker.IdleWakeRequested -= OnStickerIdleWakeRequested;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
         base.OnClosing(e);
@@ -212,7 +212,7 @@ public partial class FloatingStatusWindow : Window
 
         if (e.PropertyName is nameof(FloatingStatusViewModel.IsAlertBannerVisible)
                 or nameof(FloatingStatusViewModel.IsConflictForceTopmost)
-                or nameof(FloatingStatusViewModel.ShowAlertActionButtons))
+                or nameof(FloatingStatusViewModel.ShowAlertActionButtons) or nameof(FloatingStatusViewModel.StillClip))
             RefreshPresentation();
         else if (e.PropertyName is nameof(FloatingStatusViewModel.MascotHoverText) or nameof(FloatingStatusViewModel.CurrentMascotBubbleTone)
                  or nameof(FloatingStatusViewModel.MascotBubbleEnabled) or nameof(FloatingStatusViewModel.MascotBubbleForced))
@@ -227,15 +227,7 @@ public partial class FloatingStatusWindow : Window
         }
     }
 
-    private void OnSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (_isMascotLayout)
-        {
-            _miniMeasuredWidth = e.NewSize.Width;
-            _miniMeasuredHeight = e.NewSize.Height;
-        }
-        EnsureValidPosition();
-    }
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => EnsureValidPosition();
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(EnsureValidPosition);
 
@@ -246,7 +238,7 @@ public partial class FloatingStatusWindow : Window
     }
 
     private bool CanShowCompanions => IsVisible && _isMascotLayout && !_dragging && !_isClosing;
-    private bool IsHoveringMascot => CanShowCompanions && !_effectiveClickThrough && !_isContextMenuOpen && MiniMascotHost.IsMouseOver;
+    private bool IsHoveringMascot => !_doNotDisturb && CanShowCompanions && !_effectiveClickThrough && !_isContextMenuOpen && MiniMascotHost.IsMouseOver;
     private bool DetailsRequested => _manualDetails || (_viewModel.ShowAlertActionButtons && !_dismissedAutoDetails);
 
     private void RefreshPresentation()
@@ -256,8 +248,6 @@ public partial class FloatingStatusWindow : Window
         bool shouldShow = _viewModel.ShouldShowWindow;
         if (!shouldShow && IsVisible)
             Hide();
-        if (_dragging)
-            return;
         ApplyLayout(_viewModel.IsMiniMascotMode);
 
         // 强提醒时临时解除穿透，不修改原来的锁定偏好。
@@ -277,8 +267,7 @@ public partial class FloatingStatusWindow : Window
         }
         _forcingTopmost = forceTopmost;
 
-        MiniSticker.IsAnimationEnabled = CanShowCompanions;
-        _viewModel.SetWindowVisible(IsVisible);
+        RefreshMascotExperience();
         RefreshDetails();
         RefreshMascotHover();
     }
@@ -292,11 +281,12 @@ public partial class FloatingStatusWindow : Window
         if (!mascot)
         {
             _manualDetails = false;
+            ClearDock();
             CloseCompanions();
         }
         else
         {
-            _miniMeasuredWidth = _miniMeasuredHeight = MiniWindowSize;
+            _walkCenter = null;
             _dismissedAutoDetails = false;
         }
         _isMascotLayout = mascot;
@@ -310,28 +300,18 @@ public partial class FloatingStatusWindow : Window
             return;
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        double width = _isMascotLayout ? _miniMeasuredWidth : CardWindowWidth;
-        double height = _isMascotLayout ? _miniMeasuredHeight : (ActualHeight > 0 ? ActualHeight : 112);
         bool custom = TryGetSavedPosition(dpi, out var area, out var savedLeft, out var savedTop);
         if (!custom)
             area = WinForms.Screen.PrimaryScreen is { } screen ? ToDip(screen.WorkingArea, dpi) : SystemParameters.WorkArea;
-
-        double left = custom ? savedLeft : area.Right - width - DefaultEdgeMargin;
-        double top = custom ? savedTop : area.Bottom - height - DefaultEdgeMargin;
         if (_isMascotLayout)
         {
-            double miniLeft = ClampEdge(custom ? savedLeft : area.Right - MiniWindowSize - DefaultEdgeMargin,
-                area.Left, area.Right, MiniWindowSize);
-            double miniTop = ClampEdge(custom ? savedTop : area.Bottom - MiniWindowSize - DefaultEdgeMargin,
-                area.Top, area.Bottom, MiniWindowSize);
-            bool anchorRight = miniLeft + MiniWindowSize / 2 >= area.Left + area.Width / 2;
-            bool anchorBottom = miniTop + MiniWindowSize / 2 >= area.Top + area.Height / 2;
-            // 将系统可能增加的透明留白朝向工作区内侧。
-            MiniMascotHost.HorizontalAlignment = anchorRight ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Left;
-            MiniMascotHost.VerticalAlignment = anchorBottom ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-            left = miniLeft + (anchorRight ? MiniWindowSize - width : 0);
-            top = miniTop + (anchorBottom ? MiniWindowSize - height : 0);
+            PositionMascot(area, custom, savedLeft, savedTop);
+            return;
         }
+        double width = CardWindowWidth;
+        double height = ActualHeight > 0 ? ActualHeight : 112;
+        double left = custom ? savedLeft : area.Right - width - DefaultEdgeMargin;
+        double top = custom ? savedTop : area.Bottom - height - DefaultEdgeMargin;
 
         _isApplyingPosition = true;
         try
@@ -359,8 +339,8 @@ public partial class FloatingStatusWindow : Window
         double pxTop = savedTop * _positionDpiScale;
         left = pxLeft / dpi.DpiScaleX;
         top = pxTop / dpi.DpiScaleY;
-        double centerX = pxLeft + MiniWindowSize / 2 * dpi.DpiScaleX;
-        double centerY = pxTop + MiniWindowSize / 2 * dpi.DpiScaleY;
+        double centerX = pxLeft + LegacyMascotCenterX * dpi.DpiScaleX;
+        double centerY = pxTop + LegacyMascotCenterX * dpi.DpiScaleY;
         var screens = WinForms.Screen.AllScreens;
         var screen = _isMascotLayout ? screens.FirstOrDefault(s => Contains(s.WorkingArea, centerX, centerY)) : null;
         screen ??= screens.FirstOrDefault(s => Contains(s.WorkingArea, pxLeft, pxTop));
@@ -398,7 +378,7 @@ public partial class FloatingStatusWindow : Window
         MascotDetailsButton.Content = DetailsRequested ? "×" : "…";
         MascotDetailsButton.ToolTip = label;
         AutomationProperties.SetName(MascotDetailsButton, label);
-        if (!CanShowCompanions || !DetailsRequested)
+        if (!CanShowCompanions || (_doNotDisturb && !_viewModel.HasUrgentAlert) || !DetailsRequested)
         {
             _detailsWindow?.HideNow();
             return;
@@ -411,7 +391,7 @@ public partial class FloatingStatusWindow : Window
             card.UnlockNetworkRequested += (_, _) => UnlockNetworkRequested?.Invoke();
             card.PauseRequested += OnPause10MinutesClick;
             card.DismissRequested += OnToggleDetailsClick;
-            _detailsWindow = new MascotCompanionWindow(this, MiniMascotHost, _viewModel, card);
+            _detailsWindow = new MascotCompanionWindow(this, MascotArtwork, _viewModel, card);
             _detailsWindow.PreviewOpacity(MiniMascotHost.Opacity);
         }
         _detailsWindow.ShowAligned(_effectiveClickThrough, forceTopmost: _viewModel.ShowAlertActionButtons);
@@ -441,7 +421,8 @@ public partial class FloatingStatusWindow : Window
     private void RefreshMascotHover()
     {
         bool hovering = IsHoveringMascot;
-        MiniSticker.IsHoverWake = hovering;
+        RefreshDockReveal();
+        RefreshWalkSchedule();
         if (hovering && MascotDetailsButton.Visibility != Visibility.Visible)
         {
             MascotDetailsButton.Visibility = Visibility.Visible;
@@ -458,7 +439,7 @@ public partial class FloatingStatusWindow : Window
 
     private void RefreshHoverBubble()
     {
-        if (!CanShowCompanions || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
+        if (!CanShowCompanions || _doNotDisturb || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
         {
             _bubbleWindow?.HideNow();
             return;
@@ -472,12 +453,6 @@ public partial class FloatingStatusWindow : Window
             _bubbleWindow?.FadeOut();
     }
 
-    private void OnStickerIdleWakeRequested(object? sender, EventArgs e)
-    {
-        if (!CanShowCompanions) return;
-        _viewModel.WakeMascotSticker();
-    }
-
     private void RefreshTone()
     {
         _bubbleWindow?.RefreshTone();
@@ -487,20 +462,21 @@ public partial class FloatingStatusWindow : Window
     {
         if (_bubbleWindow is null)
         {
-            _bubbleWindow = new MascotCompanionWindow(this, MiniMascotHost, _viewModel);
+            _bubbleWindow = new MascotCompanionWindow(this, MascotArtwork, _viewModel);
             _bubbleWindow.PreviewOpacity(MiniMascotHost.Opacity);
         }
         return _bubbleWindow;
     }
 
-    private void ShowTimedNotice(string text)
+    private void ShowTimedNotice(string text, double seconds = 4.2)
     {
-        if (!CanShowCompanions || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
+        if (!CanShowCompanions || _doNotDisturb || (!_viewModel.MascotBubbleEnabled && !_viewModel.MascotBubbleForced))
             return;
 
         _timedNotice = true;
         GetBubbleWindow().ShowBubble(text, animateReplacement: true);
         _noticeTimer.Stop();
+        _noticeTimer.Interval = TimeSpan.FromSeconds(seconds);
         _noticeTimer.Start();
     }
 
@@ -525,7 +501,6 @@ public partial class FloatingStatusWindow : Window
         {
             CardContextMenu.IsOpen = false;
             SuspendMascot();
-            _viewModel.SetWindowVisible(false);
             _forcingTopmost = false;
         }
     }
@@ -534,16 +509,11 @@ public partial class FloatingStatusWindow : Window
     {
         CancelClickAndGrip();
         ClearNotice();
-        _pokeCount = 0;
         _bubbleWindow?.HideNow();
         _detailsWindow?.HideNow();
-        MiniSticker.IsAnimationEnabled = false;
-        MiniSticker.IsHoverWake = false;
+        SuspendMascotExperience();
         MascotDetailsButton.Visibility = Visibility.Collapsed;
         MascotDetailsButton.BeginAnimation(OpacityProperty, null);
-        PokeScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        PokeScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        PokeLift.BeginAnimation(TranslateTransform.YProperty, null);
     }
 
     private void CloseCompanions()
@@ -555,68 +525,9 @@ public partial class FloatingStatusWindow : Window
 
     private void CancelClickAndGrip()
     {
-        _singleClickTimer.Stop();
         _dragStart = null;
-        if (IsMouseCaptured)
-            ReleaseMouseCapture();
-    }
-
-    private void OnSingleClick(object? sender, EventArgs e)
-    {
-        _singleClickTimer.Stop();
-        if (!CanShowCompanions || _effectiveClickThrough || _isContextMenuOpen || _dragStart is not null)
-            return;
-
-        AnimatePoke();
-        long now = Environment.TickCount64;
-        if (_pokeCount == 0 || now - _lastPokeAt > 2500)
-            _pokeCount = 0;
-        _lastPokeAt = now;
-        bool frequent = ++_pokeCount == 4;
-        if (frequent)
-            _pokeCount = 0;
-        ShowTimedNotice(_viewModel.GetMascotPokeText(frequent));
-    }
-
-    private void AnimatePoke()
-    {
-        static DoubleAnimationUsingKeyFrames Motion(double press, double bounce, double rest) => new()
-        {
-            FillBehavior = FillBehavior.Stop,
-            KeyFrames =
-            {
-                new EasingDoubleKeyFrame(press, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(55)),
-                    new QuadraticEase { EasingMode = EasingMode.EaseOut }),
-                new EasingDoubleKeyFrame(bounce, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(125)),
-                    new QuadraticEase { EasingMode = EasingMode.EaseOut }),
-                new EasingDoubleKeyFrame(rest, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(220)),
-                    new QuadraticEase { EasingMode = EasingMode.EaseInOut })
-            }
-        };
-        PokeScale.BeginAnimation(ScaleTransform.ScaleXProperty, Motion(1.035, .99, 1));
-        PokeScale.BeginAnimation(ScaleTransform.ScaleYProperty, Motion(.95, 1.025, 1));
-        PokeLift.BeginAnimation(TranslateTransform.YProperty, Motion(1, -3.5, 0));
-    }
-
-    private void OnMascotMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (_effectiveClickThrough || _dragging || IsFromButton(e))
-            return;
-
-        // 桌宠只在单击确认窗口内合并两次点击，较慢的连续点击仍可触发互动。
-        if (_singleClickTimer.IsEnabled && e.ClickCount >= 2)
-        {
-            CancelClickAndGrip();
-            _pokeCount = 0;
-            OpenMainWindowRequested?.Invoke();
-        }
-        else
-        {
-            _dragStart = e.GetPosition(this);
-            if (!CaptureMouse())
-                _dragStart = null;
-        }
-        e.Handled = true;
+        if (_mascotPress is not null)
+            FinishMascotDrag(commit: false, click: false);
     }
 
     private void OnCardMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -634,52 +545,41 @@ public partial class FloatingStatusWindow : Window
 
     private void OnWindowMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        bool wasMascotClick = _isMascotLayout && !_dragging && _dragStart is not null;
-        _dragStart = null;
-        if (!wasMascotClick)
+        if (_mascotPress is null)
+        {
+            _dragStart = null;
             return;
-
-        ReleaseMouseCapture();
-        _singleClickTimer.Stop();
-        _singleClickTimer.Start();
+        }
+        FinishMascotDrag(commit: true, click: true);
         e.Handled = true;
     }
 
     private void OnWindowMouseMove(object sender, WpfMouseEventArgs e)
     {
-        if (_dragging || _dragStart is not { } start)
-            return;
-        if (e.LeftButton != MouseButtonState.Pressed)
+        if (_isMascotLayout)
         {
-            _dragStart = null;
-            if (IsMouseCaptured)
-                ReleaseMouseCapture();
+            MoveMascot(e);
             return;
         }
-
+        if (_dragging || _dragStart is not { } start || e.LeftButton != MouseButtonState.Pressed)
+            return;
         var current = e.GetPosition(this);
         if (Math.Abs(current.X - start.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(current.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
-
         _dragging = true;
         _dragStart = null;
-        if (_isMascotLayout)
-            SuspendMascot();
-
-        var beforeDpi = VisualTreeHelper.GetDpi(this);
-        double beforeX = Left * beforeDpi.DpiScaleX;
-        double beforeY = Top * beforeDpi.DpiScaleY;
         try
         {
             DragMove();
             var dpi = VisualTreeHelper.GetDpi(this);
-            if (!_isClosing && (Math.Abs(Left * dpi.DpiScaleX - beforeX) >= 1 || Math.Abs(Top * dpi.DpiScaleY - beforeY) >= 1))
-                SaveDraggedPosition(dpi);
+            var area = CurrentWorkArea(dpi);
+            PersistPosition(ClampEdge(Left, area.Left, area.Right, ActualWidth),
+                            ClampEdge(Top, area.Top, area.Bottom, ActualHeight), dpi);
         }
         catch (InvalidOperationException)
         {
-            // 按键可能已在系统开始拖拽之前释放。
+            // 系统开始拖动前鼠标可能已松开。
         }
         finally
         {
@@ -688,32 +588,13 @@ public partial class FloatingStatusWindow : Window
         }
     }
 
-    private void SaveDraggedPosition(DpiScale dpi)
-    {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var area = ToDip(WinForms.Screen.FromHandle(hwnd).WorkingArea, dpi);
-        double left = Left;
-        double top = Top;
-        if (_isMascotLayout)
-        {
-            if (MiniMascotHost.HorizontalAlignment == System.Windows.HorizontalAlignment.Right)
-                left += ActualWidth - MiniWindowSize;
-            if (MiniMascotHost.VerticalAlignment == VerticalAlignment.Bottom)
-                top += ActualHeight - MiniWindowSize;
-        }
-        double width = _isMascotLayout ? MiniWindowSize : ActualWidth;
-        double height = _isMascotLayout ? MiniWindowSize : ActualHeight;
-        _savedLeft = ClampEdge(left, area.Left, area.Right, width) * dpi.DpiScaleX / _positionDpiScale;
-        _savedTop = ClampEdge(top, area.Top, area.Bottom, height) * dpi.DpiScaleY / _positionDpiScale;
-        CustomPositionChanged?.Invoke(_savedLeft, _savedTop);
-    }
-
     private void OnContextMenuOpened(object sender, RoutedEventArgs e)
     {
         _isContextMenuOpen = true;
         CancelClickAndGrip();
         MiStandardLock.Visibility = _isMascotLayout ? Visibility.Collapsed : Visibility.Visible;
         MiMascotLock.IsChecked = _isLockedClickThrough;
+        RefreshMascotMenu();
         RefreshMascotHover();
     }
 
