@@ -131,10 +131,10 @@ public partial class App : WpfApplication
             _mainViewModel = new MainWindowViewModel(
                 _coordinator,
                 resetFloatingPositionAction: () => _floatingWindow.ResetToDefaultCorner(notifyPersist: true),
-                setFloatingVisibleAction: visible => _ = UpdatePreferenceAsync(cfg => cfg.FloatingWindow.IsVisible = visible),
-                setFloatingLockedAction: locked => _ = UpdatePreferenceAsync(cfg => cfg.FloatingWindow.IsLockedClickThrough = locked),
-                setFloatingMiniMascotModeAction: SetMiniMascotMode,
-                setMascotBubbleEnabledAction: SetMascotBubbleEnabled,
+                setFloatingVisibleAction: static _ => { },
+                setFloatingLockedAction: static _ => { },
+                setFloatingMiniMascotModeAction: static _ => { },
+                setMascotBubbleEnabledAction: static _ => { },
                 previewFloatingOpacityAction: opacity => _floatingWindow.PreviewOpacity(opacity));
             _mainWindow = new MainWindow(_mainViewModel);
 
@@ -203,6 +203,8 @@ public partial class App : WpfApplication
         _isShuttingDown = true;
         _updateShutdown.Cancel();
         StopAutoHideWatcher();
+        try { _mainViewModel?.FinishWritesAsync().Wait(TimeSpan.FromSeconds(1)); }
+        catch { }
         try { _coordinator?.StopAsync().Wait(TimeSpan.FromSeconds(3)); }
         catch { }
         base.OnSessionEnding(e);
@@ -557,7 +559,7 @@ public partial class App : WpfApplication
             vm.CaptureNetworkRequested += CaptureNetworkForOnboarding;
             vm.ManualNetworkRequested += () =>
             {
-                _mainViewModel.OpenSettings(SettingsSection.SpecialNetwork);
+                _mainViewModel.OpenSettings(SettingsSection.CampusProtection);
                 _mainWindow?.ShowAndActivate();
             };
             vm.AddProcessRequested += PickProcessesForOnboarding;
@@ -633,14 +635,10 @@ public partial class App : WpfApplication
     private async void PickProcessesForOnboarding()
     {
         if (_coordinator is null || _onboardingWindow is null || _mainViewModel is null) return;
-        var dialog = new ProcessPickerDialog(_coordinator.GetRunningProcessCandidates()) { Owner = _onboardingWindow };
-        if (dialog.ShowDialog() != true) return;
+        var dialog = new ProcessPickerDialog(_mainViewModel.GetVpnFirewallCandidates()) { Owner = _onboardingWindow };
+        if (dialog.ShowDialog() != true || dialog.SelectedCandidates.Count == 0) return;
         var result = await _mainViewModel.UpdatePreferenceAsync(cfg =>
-        {
-            foreach (var item in dialog.SelectedCandidates)
-                if (!cfg.VpnDetection.ProcessRules.Any(r => string.Equals(r.Pattern.Trim(), item.ProcessName.Trim(), StringComparison.OrdinalIgnoreCase)))
-                    cfg.VpnDetection.ProcessRules.Add(new VpnProcessRule { Pattern = item.ProcessName.Trim(), DisplayName = item.ProcessName.Trim(), Enabled = true });
-        });
+            VpnRuleMergePolicy.MergeIntoConfig(cfg, dialog.SelectedCandidates));
         if (result.Success) { _mainViewModel.RefreshAfterOnboardingSave(); RefreshOnboardingState(); }
     }
 

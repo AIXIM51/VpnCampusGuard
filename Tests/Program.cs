@@ -29,9 +29,13 @@ internal static partial class Program
         {
             ("WFP x64 ABI 布局", TestWfpLayout),
             ("WFP 动态会话内核联动（进程阻断 + 单接口双栈隔离 + DHCP 豁免 + DNS 刷新）", TestWfpKernelProbe),
-            ("总览与设置原地切换、分类记忆和返回请求", TestSettingsNavigation),
-            ("设置保存失败后保留草稿与当前分类", TestSettingsSaveFailure),
-            ("设置草稿完整回滚并保留即时偏好", TestSettingsDraftDiscard),
+            ("总览与 5 页设置原地切换、默认页、分类记忆和返回请求", TestSettingsNavigation),
+            ("镜像地址校验未通过时保留输入、保留磁盘合法值与当前分类", TestSettingsSaveFailure),
+            ("自动保存下防抖草稿丢弃仅回滚未落盘文本并保留已存开关", TestSettingsDraftDiscard),
+            ("即改即存：分级落盘、防抖合并、手动 Flush 与退出 Flush", TestAutoSaveGradingDebounceAndFlush),
+            ("防光标跳动（集合与输入文本不被覆盖）与半截镜像地址校验", TestCaretStabilityAndPartialMirrorValidation),
+            ("VPN 软件一处添加、双向生效（WFP 路径 + 进程规则合一双写）", TestUnifiedVpnDualWritePolicy),
+            ("5 页导航切页/返回自动冲刷与旧版 config.json 向后兼容", TestFivePageNavigationFlushAndLegacyConfigCompatibility),
             ("极简有线网口 UI（单卡隐藏下拉框 / 多卡 GUID 绑定 / 手动切换文案）", TestSimplifiedWiredSettingsUi),
             ("诊断摘要与防线状态摘要", TestDashboardSummaries),
             ("旧配置默认开启事前锁定", TestLegacyConfig),
@@ -52,7 +56,7 @@ internal static partial class Program
             ("任务栏漫步开关与停止条件", TestMascotWalk),
             ("部位互动、黄金回旋与水泡 WAV", TestMascotPokesAndSound),
             ("每小时关怀、脚底微光与网络快捷项", TestMascotCareAndStatus),
-            ("桌宠即时设置双向通知与草稿回滚", TestMascotInstantPreferences),
+            ("桌宠即时设置双向通知与自动保存", TestMascotInstantPreferencesAutoSave),
             ("气泡开关与紧急保底策略", TestMascotBubbleFallback),
             ("免打扰旧配置迁移与新版双向同步", TestAutoHideConfigMigration),
             ("自定义隐藏规则与两种触发时机", TestAutoHideCustomRules),
@@ -234,48 +238,6 @@ internal static partial class Program
             : (process.ExitCode, null);
     }
 
-    private static Task TestSettingsNavigation()
-    {
-        var model = CreateViewModel(new FakeViewModelCoordinator());
-        Assert(!model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SpecialNetwork);
-        model.OpenSettings(SettingsSection.AutoHide);
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.AutoHide);
-        model.OpenOverview();
-        Assert(!model.IsSettingsViewOpen);
-        model.OpenSettings();
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.AutoHide);
-
-        model.OpenOverview();
-        model.OpenSettingsCommand.Execute(SettingsSection.PreemptiveLock);
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.PreemptiveLock);
-        model.SelectedSettingsSection = SettingsSection.GeneralGuard;
-        model.OpenOverview();
-        model.OpenSettingsCommand.Execute(null);
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.GeneralGuard);
-        model.OpenOverview();
-        model.OpenLogsSettingsCommand.Execute(null);
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.Logs);
-
-        var requests = 0;
-        model.BackToOverviewRequested += () => requests++;
-        model.BackToOverviewCommand.Execute(null);
-        Assert(requests == 1 && model.IsSettingsViewOpen && !model.HasPendingChanges);
-        return Task.CompletedTask;
-    }
-
-    private static async Task TestSettingsSaveFailure()
-    {
-        var model = CreateViewModel(new FakeViewModelCoordinator());
-        model.OpenSettings(SettingsSection.SoftwareUpdate);
-        model.UpdateCustomMirrorPrefix = "invalid";
-        await model.SaveCurrentConfigAsync();
-        Assert(model.HasPendingChanges && model.UpdateCustomMirrorPrefix == "invalid");
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SoftwareUpdate);
-        model.DiscardPendingChanges();
-        Assert(!model.HasPendingChanges && model.UpdateCustomMirrorPrefix == string.Empty);
-        Assert(model.IsSettingsViewOpen && model.SelectedSettingsSection == SettingsSection.SoftwareUpdate);
-    }
-
     private static Task TestDashboardSummaries()
     {
         var coordinator = new FakeViewModelCoordinator();
@@ -305,80 +267,9 @@ internal static partial class Program
         return Task.CompletedTask;
     }
 
-    private static Task TestSettingsDraftDiscard()
-    {
-        var coordinator = new FakeViewModelCoordinator();
-        coordinator.Config.SpecialNetwork.Rules =
-        [
-            new SpecialNetworkRule { Id = "saved-rule", Name = "已保存网络", Enabled = true, Ssids = ["SavedWiFi"] }
-        ];
-        coordinator.Config.VpnDetection.ProcessRules =
-        [
-            new VpnProcessRule { Pattern = "savedvpn", DisplayName = "已保存 VPN", Enabled = true }
-        ];
-        coordinator.Config.AutoHide.CustomBlockRules =
-        [
-            new AutoHideAppRule { Pattern = "savedgame", DisplayName = "已保存游戏", Enabled = true }
-        ];
-        var model = CreateViewModel(coordinator);
-
-        model.SpecialNetworkEnabled = false;
-        model.SpecialNetworkRules.Single().Name = "草稿网络";
-        model.PreemptiveLockEnabled = false;
-        model.LockWifiEnabled = false;
-        model.LockWiredEnabled = false;
-        model.LockOnVpnStandby = true;
-        model.LockVpnOutboundOnCampus = false;
-        model.IsProcessPresenceMode = true;
-        model.DetectSystemProxy = false;
-        model.DetectVirtualAdapters = false;
-        model.DetectProcesses = false;
-        model.ProcessRules.Single().Pattern = "draftvpn";
-        model.HideOnFullscreenOrGame = false;
-        model.EnableCustomBlockList = false;
-        model.FullscreenScope = FullscreenHideScope.SameScreenAsFloatingWindow;
-        model.SilenceUrgentAlertsDuringAutoHide = true;
-        model.AutoHideRules.Single().Pattern = "draftgame";
-        model.ExcludedFullscreenProcessesText = "draft-exclusion";
-        model.UpdateAutoCheckOnStartup = false;
-        model.UpdateIncludePrerelease = true;
-        model.UpdateDownloadRouteMode = UpdateDownloadRouteMode.OfficialOnly;
-        model.UpdateCustomMirrorPrefix = "https://example.invalid/";
-        model.IsAlertOnlyConflictMode = true;
-        model.AddKnownVpnPrograms([Path.Combine(Path.GetTempPath(), "DraftVpn.exe")]);
-        Assert(model.HasPendingChanges);
-
-        model.FloatingVisible = false;
-        coordinator.Config.FloatingWindow.IsVisible = false;
-        model.FloatingLockedClickThrough = true;
-        coordinator.Config.FloatingWindow.IsLockedClickThrough = true;
-        model.FloatingMiniMascotMode = true;
-        coordinator.Config.FloatingWindow.MiniMascotMode = true;
-        model.MascotBubbleEnabled = false;
-        coordinator.Config.FloatingWindow.MascotBubbleEnabled = false;
-
-        model.DiscardPendingChanges();
-
-        Assert(!model.HasPendingChanges);
-        Assert(model.SpecialNetworkEnabled && model.SpecialNetworkRules.Single() is
-            { Id: "saved-rule", Name: "已保存网络", SsidsText: "SavedWiFi" });
-        Assert(model.PreemptiveLockEnabled && model.LockWifiEnabled && model.LockWiredEnabled
-            && !model.LockOnVpnStandby && model.LockVpnOutboundOnCampus);
-        Assert(model.IsTrafficTakeoverMode && model.DetectSystemProxy && model.DetectVirtualAdapters && model.DetectProcesses);
-        Assert(model.ProcessRules.Single().Pattern == "savedvpn");
-        Assert(model.HideOnFullscreenOrGame && model.EnableCustomBlockList
-            && model.FullscreenScope == FullscreenHideScope.AnyScreen && !model.SilenceUrgentAlertsDuringAutoHide);
-        Assert(model.AutoHideRules.Single().Pattern == "savedgame" && model.ExcludedFullscreenProcessesText == string.Empty);
-        Assert(model.UpdateAutoCheckOnStartup && !model.UpdateIncludePrerelease
-            && model.UpdateDownloadRouteMode == UpdateDownloadRouteMode.AutoMirrorFallback
-            && model.UpdateCustomMirrorPrefix == string.Empty);
-        Assert(model.IsAutoCloseConflictMode && !model.IsAlertOnlyConflictMode && model.KnownVpnPrograms.Count == 0);
-        Assert(!model.FloatingVisible && model.FloatingLockedClickThrough && model.FloatingMiniMascotMode && !model.MascotBubbleEnabled);
-        return Task.CompletedTask;
-    }
-
-    private static MainWindowViewModel CreateViewModel(FakeViewModelCoordinator coordinator) =>
-        new(coordinator, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { });
+    private static MainWindowViewModel CreateViewModel(FakeViewModelCoordinator coordinator,
+        TimeSpan? autoSaveDebounce = null, TimeSpan? savedHintDuration = null) =>
+        new(coordinator, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, autoSaveDebounce, savedHintDuration);
 
     private static Task TestLegacyConfig()
     {
@@ -509,9 +400,11 @@ internal static partial class Program
         Assert(model.SelectedWiredAdapterId == string.Empty);
 
         model.SelectedWiredAdapterId = id2;
-        Assert(model.HasPendingChanges && model.SelectedWiredAdapterId == id2);
-        model.DiscardPendingChanges();
-        Assert(!model.HasPendingChanges && model.SelectedWiredAdapterId == string.Empty);
+        Assert(!model.HasPendingChanges && model.SelectedWiredAdapterId == id2
+            && coordinator.Config.PreemptiveLock.SelectedWiredAdapterId == id2);
+        model.SelectedWiredAdapterId = string.Empty;
+        Assert(!model.HasPendingChanges && model.SelectedWiredAdapterId == string.Empty
+            && coordinator.Config.PreemptiveLock.SelectedWiredAdapterId is null);
 
         coordinator.CurrentSnapshot = GuardStateSnapshot.CreateInitial(string.Empty, string.Empty) with
         {
@@ -894,8 +787,8 @@ internal static partial class Program
 
     private static Task TestAppVersionInfo()
     {
-        Assert(AppVersionInfo.CurrentVersion == "1.4.0");
-        Assert(AppVersionInfo.DisplayVersion == "v1.4.0");
+        Assert(AppVersionInfo.CurrentVersion == "1.4.1");
+        Assert(AppVersionInfo.DisplayVersion == "v1.4.1");
         Assert(AppVersionInfo.FormatDisplayVersion("1.2.3") == "v1.2.3");
         Assert(AppVersionInfo.FormatDisplayVersion("v1.2.3-beta.1+abcdef") == "v1.2.3-beta.1");
         Assert(AppVersionInfo.FormatDisplayVersion("  ") == "v0.0.0");
@@ -1102,6 +995,9 @@ internal static partial class Program
         public AppConfig CurrentConfig => Config;
         public GuardStateSnapshot CurrentSnapshot { get; set; } = GuardStateSnapshot.CreateInitial(string.Empty, string.Empty);
         public IReadOnlyList<WiredAdapterCandidate> WiredAdapters { get; set; } = [];
+        public IReadOnlyList<RunningProcessCandidate> RunningCandidates { get; set; } = [];
+        private int _updateConfigCallCount;
+        public int UpdateConfigCallCount => Volatile.Read(ref _updateConfigCallCount);
         public string DataDirectory => string.Empty;
         public string LogsDirectory => string.Empty;
         public event EventHandler<GuardStateSnapshot>? StateChanged { add { } remove { } }
@@ -1118,6 +1014,7 @@ internal static partial class Program
         public Task<OperationResult> UpdateConfigAsync(AppConfig newConfig, CancellationToken cancellationToken = default,
             IReadOnlyCollection<string>? removedVpnPaths = null)
         {
+            Interlocked.Increment(ref _updateConfigCallCount);
             Config = newConfig.Clone();
             return Task.FromResult(OperationResult.Ok(string.Empty));
         }
@@ -1132,7 +1029,7 @@ internal static partial class Program
         public IReadOnlyList<WiredAdapterCandidate> GetPhysicalWiredAdapters() => WiredAdapters;
         public Task<OperationResult> UnlockAllNetworkLocksAsync(CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
         public Task<OperationResult> SetManualWiredIsolationAsync(bool isolated, CancellationToken cancellationToken = default) => Task.FromResult(OperationResult.Ok(string.Empty));
-        public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false) => [];
+        public IReadOnlyList<RunningProcessCandidate> GetRunningProcessCandidates(bool distinguishExecutablePaths = false) => RunningCandidates;
         public IReadOnlyList<GuardLogEntry> GetRecentLogs(int maxCount = 200) => [];
         public void ClearLogs() { }
         public void Dispose() { }

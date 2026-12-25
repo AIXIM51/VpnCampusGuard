@@ -5,7 +5,6 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
 using VpnCampusGuard.ViewModels;
-using MessageBox = System.Windows.MessageBox;
 
 namespace VpnCampusGuard.Views;
 
@@ -13,7 +12,6 @@ public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
     private bool _allowClose;
-    private bool _confirmingLeave;
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -64,59 +62,11 @@ public partial class MainWindow : Window
     public async Task<bool> TryReturnToOverviewAsync()
     {
         if (!_viewModel.IsSettingsViewOpen) return true;
-        if (!await ConfirmLeaveAsync(hideToTray: false)) return false;
+        SettingsWorkspace.CommitPendingEdits();
+        await _viewModel.FlushAutoSaveAsync();
+        if (_allowClose) return false;
         _viewModel.OpenOverview();
         return true;
-    }
-
-    private async Task<bool> ConfirmLeaveAsync(bool hideToTray)
-    {
-        if (_allowClose || _confirmingLeave) return false;
-        if (!_viewModel.IsSettingsViewOpen || !_viewModel.HasPendingChanges) return true;
-
-        _confirmingLeave = true;
-        try
-        {
-            // 等本次 OnClosing 被取消后再进入模态消息循环。
-            if (hideToTray) await System.Windows.Threading.Dispatcher.Yield();
-            if (_allowClose) return false;
-            var options = hideToTray
-                ? "是：保存并隐藏到托盘\n否：放弃未保存的更改并隐藏\n取消：继续编辑"
-                : "是：保存并返回总览\n否：放弃未保存的更改并返回\n取消：继续编辑";
-            var choice = MessageBox.Show(this, "要保存对设置的更改吗？\n\n" + options, "有未保存的更改",
-                MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
-            if (_allowClose) return false;
-            if (choice == MessageBoxResult.No)
-            {
-                _viewModel.DiscardPendingChanges();
-                return true;
-            }
-            if (choice != MessageBoxResult.Yes) return false;
-
-            SettingsWorkspace.IsEnabled = false;
-            try
-            {
-                await _viewModel.SaveCurrentConfigAsync();
-                if (_allowClose) return false;
-                if (!_viewModel.HasPendingChanges) return true;
-                MessageBox.Show(this, _viewModel.StatusMessage, "未能保存设置",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-            catch (Exception ex)
-            {
-                if (!_allowClose)
-                    MessageBox.Show(this, ex.Message, "未能保存设置", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-            finally
-            {
-                SettingsWorkspace.IsEnabled = true;
-            }
-            return false;
-        }
-        finally
-        {
-            _confirmingLeave = false;
-        }
     }
 
     public void ShowAndActivate()
@@ -155,7 +105,11 @@ public partial class MainWindow : Window
 
     private async Task TryHideToTrayAsync()
     {
-        if (!await ConfirmLeaveAsync(hideToTray: true)) return;
+        if (_allowClose) return;
+        SettingsWorkspace.CommitPendingEdits();
+        await _viewModel.FlushAutoSaveAsync();
+        await System.Windows.Threading.Dispatcher.Yield();
+        if (_allowClose) return;
         foreach (var dialog in OwnedWindows.OfType<UpdateDialogWindow>().ToArray())
             dialog.Owner = null;
         Hide();

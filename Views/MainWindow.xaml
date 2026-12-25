@@ -134,14 +134,14 @@
                     <Border Style="{StaticResource Card}" Padding="8,4" Margin="0,0,0,20">
                         <WrapPanel>
                             <Button Style="{StaticResource Ghost}" Padding="10,6" Command="{Binding OpenSettingsCommand}"
-                                    CommandParameter="{x:Static vm:SettingsSection.PreemptiveLock}" ToolTip="设置事前网络锁定">
+                                    CommandParameter="{x:Static vm:SettingsSection.CampusProtection}" ToolTip="设置事前网络锁定">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="{Binding PreemptiveLockSummary}" Foreground="{DynamicResource TextSecondary}"/>
                                     <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE76C;" Foreground="{DynamicResource Accent}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource Ghost}" Padding="10,6" Command="{Binding OpenSettingsCommand}"
-                                    CommandParameter="{x:Static vm:SettingsSection.GeneralGuard}" ToolTip="设置事后兜底处置">
+                                    CommandParameter="{x:Static vm:SettingsSection.CampusProtection}" ToolTip="设置事后兜底处置">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="{Binding ConflictModeSummary}" Foreground="{DynamicResource TextSecondary}"/>
                                     <TextBlock FontFamily="{DynamicResource IconFont}" Text="&#xE76C;" Foreground="{DynamicResource Accent}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>

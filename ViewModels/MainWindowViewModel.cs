@@ -1,20 +1,23 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
-using VpnCampusGuard.Themes;
+using System.Runtime.CompilerServices;
 using VpnCampusGuard.Contracts;
 using VpnCampusGuard.Services;
+using VpnCampusGuard.Themes;
 
 namespace VpnCampusGuard.ViewModels;
 
 public enum SettingsSection
 {
-    SpecialNetwork, PreemptiveLock, VpnDetection,
-    GeneralGuard, FloatingMascot, AutoHide, SoftwareUpdate,
-    Logs
+    CampusProtection, // 页面 1：校园网与防护
+    VpnApps,          // 页面 2：我的 VPN 软件
+    MascotAutoHide,   // 页面 3：桌宠与免打扰
+    GeneralUpdate,    // 页面 4：常规与更新
+    Logs              // 页面 5：运行日志
 }
 
-/// <summary>总览与设置视图共享的实时状态、配置草稿和交互命令。</summary>
+/// <summary>总览与设置视图共享的实时状态、配置编辑模型与全局自动保存引擎。</summary>
 public sealed class MainWindowViewModel : ObservableObject
 {
     private readonly IGuardCoordinator _coordinator;
@@ -24,12 +27,36 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly Action<bool> _setFloatingMiniMascotModeAction;
     private readonly Action<bool> _setMascotBubbleEnabledAction;
     private readonly Action<double> _previewFloatingOpacityAction;
+    private readonly SynchronizationContext? _uiContext;
+    private readonly TimeSpan _autoSaveDebounce;
+    private readonly TimeSpan _savedHintDuration;
 
     private AppConfig _workingConfig;
     private bool _isSettingsViewOpen;
-    private SettingsSection _selectedSettingsSection = SettingsSection.SpecialNetwork;
+    private SettingsSection _selectedSettingsSection = SettingsSection.CampusProtection;
     private bool _restoringDraft;
-    private ConflictActionMode _savedConflictMode;
+    private int _suppressAutoSaveDepth;
+    private bool _updatingPrimaryCampusSsids;
+
+    // 自动保存串行引擎状态
+    private readonly SemaphoreSlim _writes = new(1, 1);
+    private readonly object _autoSaveGate = new();
+    private long _draftRevision;
+    private long _savedRevision;
+    private int _activeWriteCount;
+    private bool _hasDebouncePending;
+    private CancellationTokenSource? _debounceCts;
+    private CancellationTokenSource? _hintCts;
+    private double? _pendingFloatingOpacity;
+    private double? _pendingMascotScale;
+    private OperationResult _lastWriteResult = OperationResult.Ok("配置已是最新。");
+    private int _themeRevision;
+    private bool _closing;
+
+    private string _autoSaveHintText = string.Empty;
+    private bool _isAutoSaveHintVisible;
+    private bool _isAutoSaveError;
+    private string _updateMirrorValidationHint = string.Empty;
 
     private string _overallStatusBadge = "守护正常";
     private string _specialNetworkSummary = "正在检测...";
@@ -63,6 +90,29 @@ public sealed class MainWindowViewModel : ObservableObject
         Action<bool> setFloatingMiniMascotModeAction,
         Action<bool> setMascotBubbleEnabledAction,
         Action<double> previewFloatingOpacityAction)
+        : this(
+            coordinator,
+            resetFloatingPositionAction,
+            setFloatingVisibleAction,
+            setFloatingLockedAction,
+            setFloatingMiniMascotModeAction,
+            setMascotBubbleEnabledAction,
+            previewFloatingOpacityAction,
+            autoSaveDebounce: null,
+            savedHintDuration: null)
+    {
+    }
+
+    internal MainWindowViewModel(
+        IGuardCoordinator coordinator,
+        Action resetFloatingPositionAction,
+        Action<bool> setFloatingVisibleAction,
+        Action<bool> setFloatingLockedAction,
+        Action<bool> setFloatingMiniMascotModeAction,
+        Action<bool> setMascotBubbleEnabledAction,
+        Action<double> previewFloatingOpacityAction,
+        TimeSpan? autoSaveDebounce = null,
+        TimeSpan? savedHintDuration = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _resetFloatingPositionAction = resetFloatingPositionAction;
@@ -71,6 +121,14 @@ public sealed class MainWindowViewModel : ObservableObject
         _setFloatingMiniMascotModeAction = setFloatingMiniMascotModeAction;
         _setMascotBubbleEnabledAction = setMascotBubbleEnabledAction;
         _previewFloatingOpacityAction = previewFloatingOpacityAction;
+        _uiContext = SynchronizationContext.Current;
+        _autoSaveDebounce = autoSaveDebounce.HasValue
+            ? (autoSaveDebounce.Value < TimeSpan.Zero ? TimeSpan.Zero : autoSaveDebounce.Value)
+            : SettingsAutoSavePolicy.DefaultDebounce;
+        _savedHintDuration = savedHintDuration.HasValue
+            ? (savedHintDuration.Value < TimeSpan.Zero ? TimeSpan.Zero : savedHintDuration.Value)
+            : SettingsAutoSavePolicy.DefaultSavedHintDuration;
+
         _workingConfig = coordinator.CurrentConfig.Clone();
         _excludedFullscreenProcessesText = string.Join(", ", _workingConfig.AutoHide.ExcludedFullscreenProcesses);
 
@@ -78,7 +136,11 @@ public sealed class MainWindowViewModel : ObservableObject
         OpenOnboardingCommand = new RelayCommand(() => OpenOnboardingRequested?.Invoke());
         OpenSettingsCommand = new RelayCommand(target => OpenSettings(target as SettingsSection?));
         OpenLogsSettingsCommand = new RelayCommand(() => OpenSettings(SettingsSection.Logs));
-        BackToOverviewCommand = new RelayCommand(() => BackToOverviewRequested?.Invoke());
+        BackToOverviewCommand = new RelayCommand(() =>
+        {
+            _ = FlushAutoSaveAsync();
+            BackToOverviewRequested?.Invoke();
+        });
         ForceScanCommand = new AsyncRelayCommand(ForceScanAsync);
         EmergencyClearProxyCommand = new AsyncRelayCommand(EmergencyClearProxyAsync);
         ManualCloseVpnCommand = new AsyncRelayCommand(ManualCloseVpnAsync);
@@ -100,7 +162,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         AddSpecialRuleCommand = new RelayCommand(AddSpecialRule);
         DeleteSpecialRuleCommand = new RelayCommand(DeleteSelectedSpecialRule, () => SelectedSpecialRule is not null);
-        SaveAllConfigCommand = new AsyncRelayCommand(SaveConfigAsync);
+        SaveAllConfigCommand = new AsyncRelayCommand(FlushAutoSaveAsync);
         CheckForUpdatesCommand = new AsyncRelayCommand(
             () => CheckForUpdatesRequested?.Invoke() ?? Task.CompletedTask, () => !IsCheckingForUpdates);
         ShowUpdateCommand = new RelayCommand(() => ShowUpdateRequested?.Invoke());
@@ -139,32 +201,75 @@ public sealed class MainWindowViewModel : ObservableObject
         OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
         OpenLogsDirectoryCommand = new RelayCommand(OpenLogsDirectory);
 
-        _savedConflictMode = _workingConfig.ConflictMode;
-        UpdateDefenseSummary(_workingConfig);
-        ReloadRuleEditors();
-        RefreshKnownVpnPrograms(PreemptiveLock);
-        TrackEditors(SpecialNetworkRules);
-        TrackEditors(ProcessRules);
-        foreach (var rule in _workingConfig.AutoHide.CustomBlockRules)
-            AutoHideRules.Add(AutoHideAppRuleEditor.FromModel(rule));
-        TrackEditors(AutoHideRules);
-        PropertyChanged += (_, e) =>
+        _restoringDraft = true;
+        try
         {
-            if (e.PropertyName is nameof(SpecialNetworkEnabled) or nameof(IsTrafficTakeoverMode) or nameof(IsProcessPresenceMode)
-                or nameof(DetectSystemProxy) or nameof(DetectVirtualAdapters) or nameof(DetectProcesses)
-                or nameof(PlayAlertSound)
-                or nameof(HideOnFullscreenOrGame) or nameof(EnableCustomBlockList) or nameof(FullscreenScope)
-                or nameof(SilenceUrgentAlertsDuringAutoHide) or nameof(ExcludedFullscreenProcessesText)
-                or nameof(PollingIntervalSeconds) or nameof(DebounceConfirmMs) or nameof(KeepAliveWatchdogEnabled))
-                MarkEdited();
-        };
-        RefreshAdapterInventory();
-        ReloadLogs();
+            UpdateDefenseSummary(_workingConfig);
+            ReloadRuleEditors();
+            RefreshKnownVpnPrograms(PreemptiveLock);
+            foreach (var rule in _workingConfig.AutoHide.CustomBlockRules)
+                AutoHideRules.Add(AutoHideAppRuleEditor.FromModel(rule));
+            TrackSpecialRuleEditors();
+            TrackRuleEditors(ProcessRules, SettingsAutoSavePolicy.GetProcessRulePropertyMode);
+            TrackRuleEditors(AutoHideRules, SettingsAutoSavePolicy.GetAutoHideRulePropertyMode);
+            RefreshAdapterInventory();
+            ReloadLogs();
+            ValidateUpdateMirrorDraft(updateHintBanner: false);
+        }
+        finally
+        {
+            _restoringDraft = false;
+        }
     }
 
-    private long _draftRevision;
-    private long _savedRevision;
     public string AppVersionDisplay => AppVersionInfo.DisplayVersion;
+
+    // === 自动保存状态与轻量提示 ===
+    public bool HasPendingAutoSave
+    {
+        get
+        {
+            lock (_autoSaveGate)
+            {
+                return _draftRevision != _savedRevision || _hasDebouncePending || _activeWriteCount > 0;
+            }
+        }
+    }
+
+    /// <summary>兼容旧调用方，等价于 HasPendingAutoSave。</summary>
+    public bool HasPendingChanges => HasPendingAutoSave;
+
+    public string AutoSaveHintText
+    {
+        get => _autoSaveHintText;
+        private set => SetProperty(ref _autoSaveHintText, value);
+    }
+
+    public bool IsAutoSaveHintVisible
+    {
+        get => _isAutoSaveHintVisible;
+        private set => SetProperty(ref _isAutoSaveHintVisible, value);
+    }
+
+    public bool IsAutoSaveError
+    {
+        get => _isAutoSaveError;
+        private set => SetProperty(ref _isAutoSaveError, value);
+    }
+
+    public string UpdateMirrorValidationHint
+    {
+        get => _updateMirrorValidationHint;
+        private set
+        {
+            if (SetProperty(ref _updateMirrorValidationHint, value))
+            {
+                OnPropertyChanged(nameof(HasUpdateMirrorValidationHint));
+            }
+        }
+    }
+
+    public bool HasUpdateMirrorValidationHint => !string.IsNullOrWhiteSpace(UpdateMirrorValidationHint);
 
     public AsyncRelayCommand CheckForUpdatesCommand { get; }
     public RelayCommand ShowUpdateCommand { get; }
@@ -204,22 +309,31 @@ public sealed class MainWindowViewModel : ObservableObject
     public bool UpdateAutoCheckOnStartup
     {
         get => _workingConfig.Update.AutoCheckOnStartup;
-        set => SetUpdateDraft(UpdateAutoCheckOnStartup, value, v => _workingConfig.Update.AutoCheckOnStartup = v);
+        set => SetUpdateDraft(UpdateAutoCheckOnStartup, value, v => _workingConfig.Update.AutoCheckOnStartup = v, debounced: false);
     }
     public bool UpdateIncludePrerelease
     {
         get => _workingConfig.Update.IncludePrerelease;
-        set => SetUpdateDraft(UpdateIncludePrerelease, value, v => _workingConfig.Update.IncludePrerelease = v);
+        set => SetUpdateDraft(UpdateIncludePrerelease, value, v => _workingConfig.Update.IncludePrerelease = v, debounced: false);
     }
     public UpdateDownloadRouteMode UpdateDownloadRouteMode
     {
         get => _workingConfig.Update.DownloadRouteMode;
-        set => SetUpdateDraft(UpdateDownloadRouteMode, value, v => _workingConfig.Update.DownloadRouteMode = v);
+        set => SetUpdateDraft(UpdateDownloadRouteMode, value, v => _workingConfig.Update.DownloadRouteMode = v, debounced: false);
     }
     public string UpdateCustomMirrorPrefix
     {
         get => _workingConfig.Update.CustomMirrorPrefix;
-        set => SetUpdateDraft(UpdateCustomMirrorPrefix, value, v => _workingConfig.Update.CustomMirrorPrefix = v);
+        set
+        {
+            var incoming = value ?? string.Empty;
+            if (string.Equals(_workingConfig.Update.CustomMirrorPrefix, incoming, StringComparison.Ordinal))
+                return;
+            _workingConfig.Update.CustomMirrorPrefix = incoming;
+            OnPropertyChanged();
+            ValidateUpdateMirrorDraft(updateHintBanner: true);
+            ScheduleAutoSave(debounced: true);
+        }
     }
     public IReadOnlyList<AutoHideOption<UpdateDownloadRouteMode>> UpdateDownloadRouteOptions { get; } =
     [
@@ -228,13 +342,34 @@ public sealed class MainWindowViewModel : ObservableObject
         new(Contracts.UpdateDownloadRouteMode.OfficialOnly, "仅直连 GitHub 官方")
     ];
 
-    private void SetUpdateDraft<T>(T current, T value, Action<T> assign,
-        [System.Runtime.CompilerServices.CallerMemberName] string? property = null)
+    private void SetUpdateDraft<T>(T current, T value, Action<T> assign, bool debounced,
+        [CallerMemberName] string? property = null)
     {
         if (EqualityComparer<T>.Default.Equals(current, value)) return;
         assign(value);
         OnPropertyChanged(property);
-        MarkEdited();
+        ScheduleAutoSave(debounced);
+    }
+
+    private bool ValidateUpdateMirrorDraft(bool updateHintBanner)
+    {
+        var valid = GitHubMirrorCatalog.TryNormalizeCustomMirrorPrefix(
+            _workingConfig.Update.CustomMirrorPrefix, out _, out var error);
+        var hint = valid ? string.Empty : (error ?? "请填写 https:// 开头的加速地址。");
+        UpdateMirrorValidationHint = hint;
+
+        if (updateHintBanner)
+        {
+            if (!valid)
+            {
+                ShowValidationErrorHint(hint);
+            }
+            else if (IsAutoSaveError)
+            {
+                IsAutoSaveError = false;
+            }
+        }
+        return valid;
     }
 
     internal bool TryGetUpdateSettings(out UpdateSettings settings, out string? error)
@@ -249,29 +384,52 @@ public sealed class MainWindowViewModel : ObservableObject
         };
         return valid;
     }
-    public bool HasPendingChanges => _draftRevision != _savedRevision || _workingConfig.ConflictMode != _savedConflictMode;
 
     public AsyncRelayCommand UnlockAllNetworkLocksCommand { get; }
     public AsyncRelayCommand ToggleManualWiredIsolationCommand { get; }
     public bool PreemptiveLockEnabled
     {
         get => _workingConfig.PreemptiveLock.Enabled;
-        set { if (_workingConfig.PreemptiveLock.Enabled != value) { _workingConfig.PreemptiveLock.Enabled = value; OnPropertyChanged(); MarkEdited(); } }
+        set
+        {
+            if (_workingConfig.PreemptiveLock.Enabled == value) return;
+            _workingConfig.PreemptiveLock.Enabled = value;
+            OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
+        }
     }
     public bool LockWifiEnabled
     {
         get => _workingConfig.PreemptiveLock.LockWifiEnabled;
-        set { if (_workingConfig.PreemptiveLock.LockWifiEnabled != value) { _workingConfig.PreemptiveLock.LockWifiEnabled = value; OnPropertyChanged(); MarkEdited(); } }
+        set
+        {
+            if (_workingConfig.PreemptiveLock.LockWifiEnabled == value) return;
+            _workingConfig.PreemptiveLock.LockWifiEnabled = value;
+            OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
+        }
     }
     public bool LockWiredEnabled
     {
         get => _workingConfig.PreemptiveLock.LockWiredEnabled;
-        set { if (_workingConfig.PreemptiveLock.LockWiredEnabled != value) { _workingConfig.PreemptiveLock.LockWiredEnabled = value; OnPropertyChanged(); MarkEdited(); } }
+        set
+        {
+            if (_workingConfig.PreemptiveLock.LockWiredEnabled == value) return;
+            _workingConfig.PreemptiveLock.LockWiredEnabled = value;
+            OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
+        }
     }
     public bool LockOnVpnStandby
     {
         get => _workingConfig.PreemptiveLock.LockOnVpnStandby;
-        set { if (_workingConfig.PreemptiveLock.LockOnVpnStandby != value) { _workingConfig.PreemptiveLock.LockOnVpnStandby = value; OnPropertyChanged(); MarkEdited(); } }
+        set
+        {
+            if (_workingConfig.PreemptiveLock.LockOnVpnStandby == value) return;
+            _workingConfig.PreemptiveLock.LockOnVpnStandby = value;
+            OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
+        }
     }
 
     public bool LockVpnOutboundOnCampus
@@ -282,7 +440,7 @@ public sealed class MainWindowViewModel : ObservableObject
             if (_workingConfig.PreemptiveLock.LockVpnOutboundOnCampus == value) return;
             _workingConfig.PreemptiveLock.LockVpnOutboundOnCampus = value;
             OnPropertyChanged();
-            MarkEdited();
+            ScheduleAutoSave(debounced: false);
         }
     }
 
@@ -291,13 +449,76 @@ public sealed class MainWindowViewModel : ObservableObject
     public bool HasNoKnownVpnPrograms => KnownVpnPrograms.Count == 0;
 
     public IReadOnlyList<RunningProcessCandidate> GetVpnFirewallCandidates() =>
-        _coordinator.GetRunningProcessCandidates(distinguishExecutablePaths: true).Select(candidate => new RunningProcessCandidate
+        _coordinator.GetRunningProcessCandidates(distinguishExecutablePaths: true).Select(candidate =>
         {
-            ProcessName = candidate.ProcessName, InstanceCount = candidate.InstanceCount,
-            SampleWindowTitle = candidate.SampleWindowTitle, ExecutablePath = candidate.ExecutablePath,
-            AlreadyMonitored = VpnExecutablePathPolicy.TryNormalize(candidate.ExecutablePath) is { } path
-                && _workingConfig.PreemptiveLock.KnownVpnExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase)
+            var pathKnown = VpnExecutablePathPolicy.TryNormalize(candidate.ExecutablePath) is { } path
+                && _workingConfig.PreemptiveLock.KnownVpnExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase);
+            var processCovered = VpnRuleMergePolicy.IsCoveredByEnabledProcessRules(candidate.ProcessName, ProcessRules);
+            return new RunningProcessCandidate
+            {
+                ProcessName = candidate.ProcessName,
+                InstanceCount = candidate.InstanceCount,
+                SampleWindowTitle = candidate.SampleWindowTitle,
+                ExecutablePath = candidate.ExecutablePath,
+                AlreadyMonitored = pathKnown || processCovered
+            };
         }).ToArray();
+
+    /// <summary>页面 2 统一添加：从运行中进程列表一处添加，同时写入校园网禁联网路径与进程检测规则并立即自动保存。</summary>
+    public void AddUnifiedVpnPrograms(IEnumerable<RunningProcessCandidate> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        VpnRuleMergePolicy.MergeSummary summary;
+        _suppressAutoSaveDepth++;
+        try
+        {
+            summary = VpnRuleMergePolicy.MergeIntoEditors(
+                _workingConfig.PreemptiveLock.KnownVpnExecutablePaths,
+                _removedVpnPaths,
+                ProcessRules,
+                candidates);
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
+        }
+
+        if (summary.AddedPaths > 0)
+            RefreshKnownVpnPrograms(PreemptiveLock);
+
+        StatusMessage = VpnRuleMergePolicy.FormatStatusMessage(summary);
+
+        if (summary.HasChanges)
+            ScheduleAutoSave(debounced: false);
+    }
+
+    /// <summary>页面 2 统一添加：从手动选择的 .exe 路径一处添加，同时写入校园网禁联网路径与进程检测规则并立即自动保存。</summary>
+    public void AddUnifiedVpnExecutables(IEnumerable<string?> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        VpnRuleMergePolicy.MergeSummary summary;
+        _suppressAutoSaveDepth++;
+        try
+        {
+            summary = VpnRuleMergePolicy.MergeExecutablesIntoEditors(
+                _workingConfig.PreemptiveLock.KnownVpnExecutablePaths,
+                _removedVpnPaths,
+                ProcessRules,
+                paths);
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
+        }
+
+        if (summary.AddedPaths > 0)
+            RefreshKnownVpnPrograms(PreemptiveLock);
+
+        StatusMessage = VpnRuleMergePolicy.FormatStatusMessage(summary);
+
+        if (summary.HasChanges)
+            ScheduleAutoSave(debounced: false);
+    }
 
     public void AddKnownVpnPrograms(IEnumerable<string?> paths)
     {
@@ -314,11 +535,11 @@ public sealed class MainWindowViewModel : ObservableObject
         }
         if (added > 0)
         {
-            MarkEdited();
             RefreshKnownVpnPrograms(PreemptiveLock);
+            ScheduleAutoSave(debounced: false);
         }
         var messages = new List<string>();
-        if (added > 0) messages.Add($"已添加 {added} 个程序，保存后生效。");
+        if (added > 0) messages.Add($"已添加 {added} 个程序并自动保存。");
         if (unavailable > 0) messages.Add($"有 {unavailable} 个程序暂时读不到文件位置，可以手动选择 .exe 文件。");
         if (rejected > 0) messages.Add($"已跳过 {rejected} 个系统程序、受保护程序或无效路径。");
         StatusMessage = messages.Count > 0 ? string.Join(" ", messages) : "所选程序已在名单中。";
@@ -329,8 +550,8 @@ public sealed class MainWindowViewModel : ObservableObject
         if (_workingConfig.PreemptiveLock.KnownVpnExecutablePaths.RemoveAll(p =>
             string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) == 0) return;
         _removedVpnPaths.Add(path);
-        MarkEdited();
         RefreshKnownVpnPrograms(PreemptiveLock);
+        ScheduleAutoSave(debounced: false);
     }
 
     private void RefreshKnownVpnPrograms(PreemptiveLockStatus status, IEnumerable<string>? learnedPaths = null)
@@ -340,7 +561,7 @@ public sealed class MainWindowViewModel : ObservableObject
         if (learnedPaths is not null)
             paths.AddRange(learnedPaths.Except(_removedVpnPaths, comparer).Except(paths, comparer).ToArray());
         var rules = status.LockedFirewallRules.ToDictionary(rule => rule.ExecutablePath, comparer);
-        var rows = paths.Select(path => new KnownVpnProgramRow(System.IO.Path.GetFileName(path), path,
+        var rows = paths.Select(path => new KnownVpnProgramRow(Path.GetFileName(path), path,
             rules.TryGetValue(path, out var rule) ? rule.Applied ? "已封锁" : "待确认" : "—")).ToArray();
         if (KnownVpnPrograms.SequenceEqual(rows)) return;
         KnownVpnPrograms = rows;
@@ -348,16 +569,58 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(HasNoKnownVpnPrograms));
     }
 
-    private void MarkEdited()
+    private void TrackSpecialRuleEditors()
     {
-        if (_restoringDraft) return;
-        _draftRevision++;
-        OnPropertyChanged(nameof(HasPendingChanges));
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(SpecialNetworkRuleEditor.SsidsText)
+                && !_updatingPrimaryCampusSsids
+                && ReferenceEquals(sender, GetPrimarySpecialRule()))
+            {
+                OnPropertyChanged(nameof(PrimaryCampusSsidsText));
+            }
+
+            if (e.PropertyName is nameof(SpecialNetworkRuleEditor.Enabled)
+                or nameof(SpecialNetworkRuleEditor.SsidsText)
+                or nameof(SpecialNetworkRuleEditor.CidrSubnetsText)
+                or nameof(SpecialNetworkRuleEditor.DefaultGatewaysText)
+                or nameof(SpecialNetworkRuleEditor.DnsSuffixesText)
+                or nameof(SpecialNetworkRuleEditor.IntranetProbeTarget))
+            {
+                OnPropertyChanged(nameof(PrimaryCampusSummaryText));
+            }
+
+            var mode = SettingsAutoSavePolicy.GetSpecialRulePropertyMode(e.PropertyName);
+            if (mode != AutoSaveTriggerMode.None)
+                ScheduleAutoSave(mode == AutoSaveTriggerMode.Debounced);
+        }
+
+        foreach (var item in SpecialNetworkRules) item.PropertyChanged += Changed;
+        SpecialNetworkRules.CollectionChanged += (_, e) =>
+        {
+            if (e.OldItems is not null)
+                foreach (SpecialNetworkRuleEditor item in e.OldItems) item.PropertyChanged -= Changed;
+            if (e.NewItems is not null)
+                foreach (SpecialNetworkRuleEditor item in e.NewItems) item.PropertyChanged += Changed;
+
+            OnPropertyChanged(nameof(HasMultipleSpecialRules));
+            if (!_updatingPrimaryCampusSsids)
+                OnPropertyChanged(nameof(PrimaryCampusSsidsText));
+            OnPropertyChanged(nameof(PrimaryCampusSummaryText));
+            ScheduleAutoSave(debounced: false);
+        };
     }
 
-    private void TrackEditors<T>(ObservableCollection<T> editors) where T : ObservableObject
+    private void TrackRuleEditors<T>(ObservableCollection<T> editors, Func<string?, AutoSaveTriggerMode> modeSelector)
+        where T : ObservableObject
     {
-        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => MarkEdited();
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            var mode = modeSelector(e.PropertyName);
+            if (mode != AutoSaveTriggerMode.None)
+                ScheduleAutoSave(mode == AutoSaveTriggerMode.Debounced);
+        }
+
         foreach (var item in editors) item.PropertyChanged += Changed;
         editors.CollectionChanged += (_, e) =>
         {
@@ -365,7 +628,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 foreach (T item in e.OldItems) item.PropertyChanged -= Changed;
             if (e.NewItems is not null)
                 foreach (T item in e.NewItems) item.PropertyChanged += Changed;
-            MarkEdited();
+            ScheduleAutoSave(debounced: false);
         };
     }
 
@@ -393,7 +656,13 @@ public sealed class MainWindowViewModel : ObservableObject
     public SettingsSection SelectedSettingsSection
     {
         get => _selectedSettingsSection;
-        set => SetProperty(ref _selectedSettingsSection, value);
+        set
+        {
+            if (SetProperty(ref _selectedSettingsSection, value))
+            {
+                _ = FlushAutoSaveAsync();
+            }
+        }
     }
 
     public void OpenSettings(SettingsSection? section = null)
@@ -402,7 +671,11 @@ public sealed class MainWindowViewModel : ObservableObject
         IsSettingsViewOpen = true;
     }
 
-    public void OpenOverview() => IsSettingsViewOpen = false;
+    public void OpenOverview()
+    {
+        _ = FlushAutoSaveAsync();
+        IsSettingsViewOpen = false;
+    }
 
     public RelayCommand OpenSettingsCommand { get; }
     public RelayCommand OpenLogsSettingsCommand { get; }
@@ -498,7 +771,7 @@ public sealed class MainWindowViewModel : ObservableObject
         set => SetProperty(ref _statusMessage, value);
     }
 
-    // === 专门网络配置属性 ===
+    // === 页面 1：校园网与防护配置属性 ===
     public bool SpecialNetworkEnabled
     {
         get => _workingConfig.SpecialNetwork.Enabled;
@@ -508,6 +781,8 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.SpecialNetwork.Enabled = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(PrimaryCampusSummaryText));
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -520,11 +795,77 @@ public sealed class MainWindowViewModel : ObservableObject
             if (SetProperty(ref _selectedSpecialRule, value))
             {
                 DeleteSpecialRuleCommand.RaiseCanExecuteChanged();
+                if (!_updatingPrimaryCampusSsids)
+                    OnPropertyChanged(nameof(PrimaryCampusSsidsText));
+                OnPropertyChanged(nameof(PrimaryCampusSummaryText));
             }
         }
     }
 
-    // === VPN 规则配置属性 ===
+    private SpecialNetworkRuleEditor? GetPrimarySpecialRule() =>
+        SelectedSpecialRule ?? SpecialNetworkRules.FirstOrDefault();
+
+    /// <summary>首屏主校园网 Wi-Fi 名称快捷输入（双向代理当前选中的主规则）。</summary>
+    public string PrimaryCampusSsidsText
+    {
+        get => GetPrimarySpecialRule()?.SsidsText ?? string.Empty;
+        set
+        {
+            var incoming = value ?? string.Empty;
+            var target = GetPrimarySpecialRule();
+            if (target is null)
+            {
+                if (string.IsNullOrWhiteSpace(incoming))
+                    return;
+
+                target = new SpecialNetworkRuleEditor
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Name = "校园网",
+                    Enabled = true,
+                    ProbeTimeoutMs = 1200
+                };
+                _suppressAutoSaveDepth++;
+                _updatingPrimaryCampusSsids = true;
+                try
+                {
+                    SpecialNetworkRules.Add(target);
+                    SelectedSpecialRule = target;
+                }
+                finally
+                {
+                    _updatingPrimaryCampusSsids = false;
+                    _suppressAutoSaveDepth--;
+                }
+            }
+            else if (SelectedSpecialRule is null)
+            {
+                _updatingPrimaryCampusSsids = true;
+                try { SelectedSpecialRule = target; }
+                finally { _updatingPrimaryCampusSsids = false; }
+            }
+
+            if (string.Equals(target.SsidsText, incoming, StringComparison.Ordinal))
+                return;
+
+            _updatingPrimaryCampusSsids = true;
+            try
+            {
+                target.SsidsText = incoming;
+            }
+            finally
+            {
+                _updatingPrimaryCampusSsids = false;
+            }
+        }
+    }
+
+    public string PrimaryCampusSummaryText =>
+        SettingsAutoSavePolicy.BuildPrimaryCampusSummary(SpecialNetworkEnabled, SpecialNetworkRules);
+
+    public bool HasMultipleSpecialRules => SpecialNetworkRules.Count > 1;
+
+    // === 页面 2：VPN 规则配置属性 ===
     public bool IsTrafficTakeoverMode
     {
         get => _workingConfig.VpnDetectionMode == VpnDetectionMode.TrafficTakeoverOnly;
@@ -535,6 +876,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 _workingConfig.VpnDetectionMode = VpnDetectionMode.TrafficTakeoverOnly;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsProcessPresenceMode));
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -549,6 +891,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 _workingConfig.VpnDetectionMode = VpnDetectionMode.ProcessPresenceTriggers;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsTrafficTakeoverMode));
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -562,6 +905,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.VpnDetection.DetectSystemProxy = value;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -575,6 +919,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.VpnDetection.DetectVirtualAdapters = value;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -588,6 +933,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.VpnDetection.DetectProcesses = value;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -619,9 +965,9 @@ public sealed class MainWindowViewModel : ObservableObject
             if (value && _workingConfig.ConflictMode != ConflictActionMode.AutoCloseVpnAndClearProxy)
             {
                 _workingConfig.ConflictMode = ConflictActionMode.AutoCloseVpnAndClearProxy;
-                OnPropertyChanged(nameof(HasPendingChanges));
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -634,9 +980,9 @@ public sealed class MainWindowViewModel : ObservableObject
             if (value && _workingConfig.ConflictMode != ConflictActionMode.AlertOnly)
             {
                 _workingConfig.ConflictMode = ConflictActionMode.AlertOnly;
-                OnPropertyChanged(nameof(HasPendingChanges));
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsAutoCloseConflictMode));
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -650,6 +996,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.PlayAlertSound = value;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -663,6 +1010,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.AutoHide.HideOnFullscreenOrGame = value;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -675,6 +1023,7 @@ public sealed class MainWindowViewModel : ObservableObject
             if (_workingConfig.AutoHide.EnableCustomBlockList == value) return;
             _workingConfig.AutoHide.EnableCustomBlockList = value;
             OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
         }
     }
 
@@ -686,6 +1035,7 @@ public sealed class MainWindowViewModel : ObservableObject
             if (_workingConfig.AutoHide.FullscreenScope == value) return;
             _workingConfig.AutoHide.FullscreenScope = value;
             OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
         }
     }
 
@@ -697,13 +1047,20 @@ public sealed class MainWindowViewModel : ObservableObject
             if (_workingConfig.AutoHide.SilenceUrgentAlertsDuringAutoHide == value) return;
             _workingConfig.AutoHide.SilenceUrgentAlertsDuringAutoHide = value;
             OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
         }
     }
 
     public string ExcludedFullscreenProcessesText
     {
         get => _excludedFullscreenProcessesText;
-        set => SetProperty(ref _excludedFullscreenProcessesText, value);
+        set
+        {
+            if (SetProperty(ref _excludedFullscreenProcessesText, value ?? string.Empty))
+            {
+                ScheduleAutoSave(debounced: true);
+            }
+        }
     }
 
     public IReadOnlyList<AutoHideOption<FullscreenHideScope>> FullscreenScopeOptions { get; } =
@@ -757,12 +1114,9 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _workingConfig.FloatingWindow.IsVisible;
         set
         {
-            if (_workingConfig.FloatingWindow.IsVisible != value)
-            {
-                _workingConfig.FloatingWindow.IsVisible = value;
-                OnPropertyChanged();
-                _setFloatingVisibleAction(value);
-            }
+            if (_workingConfig.FloatingWindow.IsVisible == value) return;
+            SetFloatingPreference(value, f => f.IsVisible, (f, v) => f.IsVisible = v);
+            _setFloatingVisibleAction(value);
         }
     }
 
@@ -771,12 +1125,9 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _workingConfig.FloatingWindow.IsLockedClickThrough;
         set
         {
-            if (_workingConfig.FloatingWindow.IsLockedClickThrough != value)
-            {
-                _workingConfig.FloatingWindow.IsLockedClickThrough = value;
-                OnPropertyChanged();
-                _setFloatingLockedAction(value);
-            }
+            if (_workingConfig.FloatingWindow.IsLockedClickThrough == value) return;
+            SetFloatingPreference(value, f => f.IsLockedClickThrough, (f, v) => f.IsLockedClickThrough = v);
+            _setFloatingLockedAction(value);
         }
     }
 
@@ -785,12 +1136,9 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _workingConfig.FloatingWindow.MiniMascotMode;
         set
         {
-            if (_workingConfig.FloatingWindow.MiniMascotMode != value)
-            {
-                _workingConfig.FloatingWindow.MiniMascotMode = value;
-                OnPropertyChanged();
-                _setFloatingMiniMascotModeAction(value);
-            }
+            if (_workingConfig.FloatingWindow.MiniMascotMode == value) return;
+            SetFloatingPreference(value, f => f.MiniMascotMode, (f, v) => f.MiniMascotMode = v);
+            _setFloatingMiniMascotModeAction(value);
         }
     }
 
@@ -799,11 +1147,8 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _workingConfig.FloatingWindow.MascotBubbleEnabled;
         set
         {
-            if (_workingConfig.FloatingWindow.MascotBubbleEnabled == value)
-                return;
-
-            _workingConfig.FloatingWindow.MascotBubbleEnabled = value;
-            OnPropertyChanged();
+            if (_workingConfig.FloatingWindow.MascotBubbleEnabled == value) return;
+            SetFloatingPreference(value, f => f.MascotBubbleEnabled, (f, v) => f.MascotBubbleEnabled = v);
             _setMascotBubbleEnabledAction(value);
         }
     }
@@ -817,10 +1162,14 @@ public sealed class MainWindowViewModel : ObservableObject
             if (Math.Abs(_workingConfig.FloatingWindow.Opacity - clamped) > 0.001)
             {
                 _workingConfig.FloatingWindow.Opacity = clamped;
+                lock (_autoSaveGate)
+                {
+                    _pendingFloatingOpacity = clamped;
+                }
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(FloatingOpacityPercentText));
                 _previewFloatingOpacityAction(clamped);
-                _ = UpdatePreferenceAsync(config => config.FloatingWindow.Opacity = clamped);
+                ScheduleAutoSave(debounced: true);
             }
         }
     }
@@ -828,7 +1177,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public string FloatingOpacityPercentText => $"{(int)Math.Round(FloatingOpacity * 100)}%";
 
     private void SetFloatingPreference<T>(T value, Func<FloatingWindowSettings, T> get, Action<FloatingWindowSettings, T> set,
-        [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+        [CallerMemberName] string property = "")
     {
         if (EqualityComparer<T>.Default.Equals(get(_workingConfig.FloatingWindow), value)) return;
         set(_workingConfig.FloatingWindow, value);
@@ -841,8 +1190,16 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _workingConfig.FloatingWindow.MascotScale;
         set
         {
-            SetFloatingPreference(MascotInteractionPolicy.ClampScale(value), f => f.MascotScale, (f, v) => f.MascotScale = v);
+            var clamped = MascotInteractionPolicy.ClampScale(value);
+            if (Math.Abs(_workingConfig.FloatingWindow.MascotScale - clamped) <= 0.0001) return;
+            _workingConfig.FloatingWindow.MascotScale = clamped;
+            lock (_autoSaveGate)
+            {
+                _pendingMascotScale = clamped;
+            }
+            OnPropertyChanged();
             OnPropertyChanged(nameof(MascotScalePercentText));
+            ScheduleAutoSave(debounced: true);
         }
     }
 
@@ -928,6 +1285,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.PollingIntervalMs = clamped * 1000;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: true);
             }
         }
     }
@@ -942,6 +1300,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.DebounceConfirmMs = clamped;
                 OnPropertyChanged();
+                ScheduleAutoSave(debounced: true);
             }
         }
     }
@@ -975,6 +1334,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 return;
             _workingConfig.KeepAliveWatchdogEnabled = value;
             OnPropertyChanged();
+            ScheduleAutoSave(debounced: false);
         }
     }
 
@@ -1003,7 +1363,6 @@ public sealed class MainWindowViewModel : ObservableObject
     public string DiagnosticSummaryText =>
         $"高级诊断明细 · 物理网卡 {ActivePhysicalAdapters.Count} / VPN 网卡 {ActiveVpnAdapters.Count} / 命中进程 {MatchedVpnProcesses.Count}";
 
-    // 总览始终显示已生效的防护策略，即使设置视图中还有未保存的编辑。
     public string PreemptiveLockSummary { get; private set; } = string.Empty;
     public string ConflictModeSummary { get; private set; } = string.Empty;
 
@@ -1102,65 +1461,509 @@ public sealed class MainWindowViewModel : ObservableObject
         UpdateDefenseSummary(applied);
     }
 
-    // 同一份 config.json 的即时偏好与整页保存按提交顺序写入。
-    // 获取锁后再取快照，避免快速切换主题、拖动浮窗时覆盖上一次写入。
-    private readonly SemaphoreSlim _writes = new(1, 1);
-    private int _themeRevision;
-    private bool _closing;
+    // === 全局串行防抖自动保存与强制 Flush 引擎 ===
 
+    private void RunOnUi(Action action)
+    {
+        if (_uiContext is null || ReferenceEquals(SynchronizationContext.Current, _uiContext))
+            action();
+        else
+            _uiContext.Post(_ => action(), null);
+    }
+
+    private void NotifyPendingAutoSaveChanged() => RunOnUi(() =>
+    {
+        OnPropertyChanged(nameof(HasPendingAutoSave));
+        OnPropertyChanged(nameof(HasPendingChanges));
+    });
+
+    private void CancelDebounceTimerLocked()
+    {
+        if (_debounceCts is { } cts)
+        {
+            _debounceCts = null;
+            _hasDebouncePending = false;
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void CancelHintTimerLocked()
+    {
+        if (_hintCts is { } cts)
+        {
+            _hintCts = null;
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private bool HasUnsavedDraftLocked() => _draftRevision != _savedRevision;
+
+    private void ShowSavingHint()
+    {
+        lock (_autoSaveGate)
+        {
+            CancelHintTimerLocked();
+        }
+        RunOnUi(() =>
+        {
+            if (HasUpdateMirrorValidationHint)
+            {
+                IsAutoSaveError = true;
+                AutoSaveHintText = UpdateMirrorValidationHint;
+                IsAutoSaveHintVisible = true;
+                return;
+            }
+            IsAutoSaveError = false;
+            AutoSaveHintText = "正在保存…";
+            IsAutoSaveHintVisible = true;
+        });
+    }
+
+    private void ShowValidationErrorHint(string message)
+    {
+        lock (_autoSaveGate)
+        {
+            CancelHintTimerLocked();
+        }
+        RunOnUi(() =>
+        {
+            IsAutoSaveError = true;
+            AutoSaveHintText = message;
+            IsAutoSaveHintVisible = true;
+        });
+    }
+
+    private void ShowSaveErrorHint(string message)
+    {
+        lock (_autoSaveGate)
+        {
+            CancelHintTimerLocked();
+        }
+        var text = string.IsNullOrWhiteSpace(message) ? "保存失败" : $"保存失败：{message}";
+        RunOnUi(() =>
+        {
+            IsAutoSaveError = true;
+            AutoSaveHintText = text;
+            IsAutoSaveHintVisible = true;
+        });
+    }
+
+    private void ShowSavedHint()
+    {
+        CancellationTokenSource? hintCts = null;
+        lock (_autoSaveGate)
+        {
+            CancelHintTimerLocked();
+            if (!_closing && _savedHintDuration > TimeSpan.Zero)
+            {
+                hintCts = new CancellationTokenSource();
+                _hintCts = hintCts;
+            }
+        }
+
+        RunOnUi(() =>
+        {
+            IsAutoSaveError = false;
+            AutoSaveHintText = "✓ 已自动保存";
+            IsAutoSaveHintVisible = true;
+        });
+
+        if (hintCts is not null)
+            _ = RunSavedHintFadeAsync(hintCts);
+    }
+
+    private async Task RunSavedHintFadeAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(_savedHintDuration, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            lock (_autoSaveGate)
+            {
+                if (ReferenceEquals(_hintCts, cts))
+                    _hintCts = null;
+            }
+            cts.Dispose();
+        }
+
+        RunOnUi(() =>
+        {
+            if (!IsAutoSaveError && !HasPendingAutoSave && !HasUpdateMirrorValidationHint)
+                IsAutoSaveHintVisible = false;
+        });
+    }
+
+    private void ScheduleAutoSave(bool debounced)
+    {
+        if (_restoringDraft || _suppressAutoSaveDepth > 0)
+            return;
+
+        CancellationTokenSource? debounceCts = null;
+        lock (_autoSaveGate)
+        {
+            if (_closing)
+                return;
+
+            _draftRevision++;
+            CancelDebounceTimerLocked();
+
+            if (debounced && _autoSaveDebounce > TimeSpan.Zero)
+            {
+                debounceCts = new CancellationTokenSource();
+                _debounceCts = debounceCts;
+                _hasDebouncePending = true;
+            }
+            else
+            {
+                _hasDebouncePending = false;
+            }
+        }
+
+        NotifyPendingAutoSaveChanged();
+
+        if (debounceCts is not null)
+        {
+            _ = RunDebouncedSaveAsync(debounceCts);
+        }
+        else
+        {
+            _ = FlushAutoSaveAsync();
+        }
+    }
+
+    private async Task RunDebouncedSaveAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(_autoSaveDebounce, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            lock (_autoSaveGate)
+            {
+                if (ReferenceEquals(_debounceCts, cts))
+                {
+                    _debounceCts = null;
+                    _hasDebouncePending = false;
+                }
+            }
+            cts.Dispose();
+        }
+
+        await FlushAutoSaveAsync();
+    }
+
+    /// <summary>取消待执行的防抖计时器；若有未落盘改动或正在写盘，串行等待本次落盘完成。</summary>
+    public async Task<OperationResult> FlushAutoSaveAsync()
+    {
+        lock (_autoSaveGate)
+        {
+            CancelDebounceTimerLocked();
+            _hasDebouncePending = false;
+            if (_closing)
+                return OperationResult.Fail("正在退出");
+        }
+
+        NotifyPendingAutoSaveChanged();
+
+        await _writes.WaitAsync();
+        try
+        {
+            bool hasUnsaved;
+            OperationResult lastResult;
+            lock (_autoSaveGate)
+            {
+                if (_closing)
+                    return OperationResult.Fail("正在退出");
+                hasUnsaved = HasUnsavedDraftLocked();
+                lastResult = _lastWriteResult;
+            }
+
+            if (!hasUnsaved)
+                return lastResult;
+
+            return await PersistDraftUnderLockAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _writes.Release();
+            NotifyPendingAutoSaveChanged();
+        }
+    }
+
+    /// <summary>退出前先强制 Flush 所有待存更改，再关闭写入闸门。</summary>
     public async Task FinishWritesAsync()
     {
-        _closing = true;
-        await _writes.WaitAsync();
-        _writes.Release();
+        lock (_autoSaveGate)
+        {
+            CancelDebounceTimerLocked();
+            CancelHintTimerLocked();
+        }
+
+        await _writes.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            bool shouldFlush;
+            lock (_autoSaveGate)
+            {
+                shouldFlush = !_closing && HasUnsavedDraftLocked();
+            }
+
+            if (shouldFlush)
+                await PersistDraftUnderLockAsync().ConfigureAwait(false);
+
+            lock (_autoSaveGate)
+            {
+                _closing = true;
+            }
+        }
+        finally
+        {
+            _writes.Release();
+            NotifyPendingAutoSaveChanged();
+        }
+    }
+
+    private async Task<OperationResult> PersistDraftUnderLockAsync()
+    {
+        long snapshotRevision;
+        double? pendingOpacity;
+        double? pendingMascotScale;
+        string[] removedPaths;
+
+        lock (_autoSaveGate)
+        {
+            snapshotRevision = _draftRevision;
+            pendingOpacity = _pendingFloatingOpacity;
+            pendingMascotScale = _pendingMascotScale;
+            removedPaths = _removedVpnPaths.ToArray();
+            _activeWriteCount++;
+        }
+
+        NotifyPendingAutoSaveChanged();
+        ShowSavingHint();
+
+        try
+        {
+            var latest = _coordinator.CurrentConfig;
+            var mirrorValid = GitHubMirrorCatalog.TryNormalizeCustomMirrorPrefix(
+                _workingConfig.Update.CustomMirrorPrefix, out var normalizedMirror, out _);
+
+            var draft = _workingConfig.Clone();
+            draft.Update = new UpdateSettings
+            {
+                AutoCheckOnStartup = _workingConfig.Update.AutoCheckOnStartup,
+                IncludePrerelease = _workingConfig.Update.IncludePrerelease,
+                DownloadRouteMode = _workingConfig.Update.DownloadRouteMode,
+                CustomMirrorPrefix = mirrorValid ? normalizedMirror : latest.Update.CustomMirrorPrefix,
+                SkippedVersion = latest.Update.SkippedVersion
+            };
+            draft.ThemeMode = latest.ThemeMode;
+            draft.AutoStartEnabled = latest.AutoStartEnabled;
+            draft.HasCompletedOnboarding = latest.HasCompletedOnboarding;
+            draft.FloatingWindow = latest.FloatingWindow.Copy();
+
+            var floatingChanged = false;
+            if (pendingOpacity.HasValue)
+            {
+                draft.FloatingWindow.Opacity = pendingOpacity.Value;
+                floatingChanged = true;
+            }
+            if (pendingMascotScale.HasValue)
+            {
+                draft.FloatingWindow.MascotScale = pendingMascotScale.Value;
+                floatingChanged = true;
+            }
+
+            draft.SpecialNetwork.Rules = SpecialNetworkRules.Select(r => r.ToModel()).ToList();
+            draft.VpnDetection.ProcessRules = ProcessRules.Select(p => p.ToModel()).ToList();
+            draft.AutoHide.CustomBlockRules = AutoHideRules.Select(rule => rule.ToModel()).ToList();
+            draft.AutoHide.ExcludedFullscreenProcesses = SplitFullscreenExclusions().ToList();
+            draft.AutoHideOnFullscreen = draft.AutoHide.HideOnFullscreenOrGame;
+            draft.Normalize();
+
+            var result = await _coordinator.UpdateConfigAsync(draft, removedVpnPaths: removedPaths).ConfigureAwait(false);
+
+            lock (_autoSaveGate)
+            {
+                _lastWriteResult = result;
+                if (result.Success)
+                {
+                    _savedRevision = snapshotRevision;
+                    if (snapshotRevision == _draftRevision)
+                        _removedVpnPaths.Clear();
+                    if (pendingOpacity.HasValue && _pendingFloatingOpacity.HasValue
+                        && Math.Abs(_pendingFloatingOpacity.Value - pendingOpacity.Value) < 0.0001)
+                        _pendingFloatingOpacity = null;
+                    if (pendingMascotScale.HasValue && _pendingMascotScale.HasValue
+                        && Math.Abs(_pendingMascotScale.Value - pendingMascotScale.Value) < 0.0001)
+                        _pendingMascotScale = null;
+                }
+            }
+
+            if (result.Success)
+            {
+                var saved = _coordinator.CurrentConfig;
+                RunOnUi(() =>
+                {
+                    // 严禁重建规则集合或回写编辑中的输入字符串，避免光标跳动与输入法中断。
+                    RefreshKnownVpnPrograms(PreemptiveLock, saved.PreemptiveLock.KnownVpnExecutablePaths);
+                    UpdateDefenseSummary(saved);
+                    if (floatingChanged)
+                        FloatingPreferencesChanged?.Invoke();
+                });
+            }
+
+            var currentMirrorValid = GitHubMirrorCatalog.TryNormalizeCustomMirrorPrefix(
+                _workingConfig.Update.CustomMirrorPrefix, out _, out var currentMirrorError);
+            var currentMirrorHint = currentMirrorValid
+                ? string.Empty
+                : (currentMirrorError ?? "请填写 https:// 开头的加速地址。");
+            RunOnUi(() => UpdateMirrorValidationHint = currentMirrorHint);
+
+            if (!result.Success)
+            {
+                ShowSaveErrorHint(result.Message);
+                RunOnUi(() => StatusMessage = $"保存失败：{result.Message}");
+            }
+            else if (!currentMirrorValid)
+            {
+                ShowValidationErrorHint(currentMirrorHint);
+            }
+            else
+            {
+                ShowSavedHint();
+            }
+
+            return result;
+        }
+        finally
+        {
+            lock (_autoSaveGate)
+            {
+                _activeWriteCount--;
+            }
+            NotifyPendingAutoSaveChanged();
+        }
     }
 
     private async Task<OperationResult> WriteAsync(Func<Task<OperationResult>> write)
     {
-        if (_closing) return OperationResult.Fail("正在退出");
-        await _writes.WaitAsync();
-        try { return await write(); }
-        finally { _writes.Release(); }
+        lock (_autoSaveGate)
+        {
+            if (_closing) return OperationResult.Fail("正在退出");
+            _activeWriteCount++;
+        }
+
+        NotifyPendingAutoSaveChanged();
+        await _writes.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            lock (_autoSaveGate)
+            {
+                if (_closing) return OperationResult.Fail("正在退出");
+            }
+            var result = await write().ConfigureAwait(false);
+            lock (_autoSaveGate)
+            {
+                _lastWriteResult = result;
+            }
+            return result;
+        }
+        finally
+        {
+            lock (_autoSaveGate)
+            {
+                _activeWriteCount--;
+            }
+            _writes.Release();
+            NotifyPendingAutoSaveChanged();
+        }
     }
 
     public Task<OperationResult> UpdatePreferenceAsync(Action<AppConfig> mutator, bool syncConflict = false) =>
         WriteAsync(async () =>
         {
             var config = _coordinator.CurrentConfig;
+            var beforeOpacity = config.FloatingWindow.Opacity;
+            var beforeScale = config.FloatingWindow.MascotScale;
             mutator(config);
-            var result = await _coordinator.UpdateConfigAsync(config);
+            var opacityMutated = Math.Abs(config.FloatingWindow.Opacity - beforeOpacity) > 0.0001;
+            var scaleMutated = Math.Abs(config.FloatingWindow.MascotScale - beforeScale) > 0.0001;
+
+            var result = await _coordinator.UpdateConfigAsync(config).ConfigureAwait(false);
             var saved = _coordinator.CurrentConfig;
-            _workingConfig.FloatingWindow = saved.FloatingWindow.Copy();
-            _workingConfig.HasCompletedOnboarding = saved.HasCompletedOnboarding;
-            OnPropertyChanged(nameof(FloatingVisible));
-            OnPropertyChanged(nameof(FloatingLockedClickThrough));
-            OnPropertyChanged(nameof(FloatingMiniMascotMode));
-            OnPropertyChanged(nameof(MascotBubbleEnabled));
-            OnPropertyChanged(nameof(FloatingOpacity));
-            OnPropertyChanged(nameof(FloatingOpacityPercentText));
-            OnPropertyChanged(nameof(MascotScale));
-            OnPropertyChanged(nameof(MascotScalePercentText));
-            OnPropertyChanged(nameof(MascotEdgeDockEnabled));
-            OnPropertyChanged(nameof(IsPositionLocked));
-            OnPropertyChanged(nameof(MascotWheelZoomEnabled));
-            OnPropertyChanged(nameof(MascotPhysicsFeedbackEnabled));
-            OnPropertyChanged(nameof(MascotTaskbarWalkEnabled));
-            OnPropertyChanged(nameof(MascotBodyZoneInteractionEnabled));
-            OnPropertyChanged(nameof(MascotGoldenSpinEnabled));
-            OnPropertyChanged(nameof(MascotClickSoundEnabled));
-            OnPropertyChanged(nameof(MascotHourlyCareEnabled));
-            OnPropertyChanged(nameof(MascotStatusGlowEnabled));
-            OnPropertyChanged(nameof(MascotQuickNetworkMenuEnabled));
-            FloatingPreferencesChanged?.Invoke();
-            if (syncConflict)
+
+            double? keepOpacity;
+            double? keepScale;
+            lock (_autoSaveGate)
             {
-                _savedConflictMode = _workingConfig.ConflictMode = saved.ConflictMode;
-                UpdateDefenseSummary(saved);
-                OnPropertyChanged(nameof(HasPendingChanges));
-                OnPropertyChanged(nameof(IsAutoCloseConflictMode));
-                OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
+                if (opacityMutated) _pendingFloatingOpacity = null;
+                if (scaleMutated) _pendingMascotScale = null;
+                keepOpacity = _pendingFloatingOpacity;
+                keepScale = _pendingMascotScale;
             }
-            if (!result.Success) StatusMessage = result.Message;
+
+            var syncedFloating = saved.FloatingWindow.Copy();
+            if (keepOpacity.HasValue) syncedFloating.Opacity = keepOpacity.Value;
+            if (keepScale.HasValue) syncedFloating.MascotScale = keepScale.Value;
+            _workingConfig.FloatingWindow = syncedFloating;
+            _workingConfig.HasCompletedOnboarding = saved.HasCompletedOnboarding;
+
+            RunOnUi(() =>
+            {
+                OnPropertyChanged(nameof(FloatingVisible));
+                OnPropertyChanged(nameof(FloatingLockedClickThrough));
+                OnPropertyChanged(nameof(FloatingMiniMascotMode));
+                OnPropertyChanged(nameof(MascotBubbleEnabled));
+                OnPropertyChanged(nameof(FloatingOpacity));
+                OnPropertyChanged(nameof(FloatingOpacityPercentText));
+                OnPropertyChanged(nameof(MascotScale));
+                OnPropertyChanged(nameof(MascotScalePercentText));
+                OnPropertyChanged(nameof(MascotEdgeDockEnabled));
+                OnPropertyChanged(nameof(IsPositionLocked));
+                OnPropertyChanged(nameof(MascotWheelZoomEnabled));
+                OnPropertyChanged(nameof(MascotPhysicsFeedbackEnabled));
+                OnPropertyChanged(nameof(MascotTaskbarWalkEnabled));
+                OnPropertyChanged(nameof(MascotBodyZoneInteractionEnabled));
+                OnPropertyChanged(nameof(MascotGoldenSpinEnabled));
+                OnPropertyChanged(nameof(MascotClickSoundEnabled));
+                OnPropertyChanged(nameof(MascotHourlyCareEnabled));
+                OnPropertyChanged(nameof(MascotStatusGlowEnabled));
+                OnPropertyChanged(nameof(MascotQuickNetworkMenuEnabled));
+                FloatingPreferencesChanged?.Invoke();
+
+                if (syncConflict)
+                {
+                    _workingConfig.ConflictMode = saved.ConflictMode;
+                    UpdateDefenseSummary(saved);
+                    OnPropertyChanged(nameof(IsAutoCloseConflictMode));
+                    OnPropertyChanged(nameof(IsAlertOnlyConflictMode));
+                }
+
+                if (!result.Success)
+                {
+                    StatusMessage = result.Message;
+                    ShowSaveErrorHint(result.Message);
+                }
+                else if (!HasUpdateMirrorValidationHint)
+                {
+                    ShowSavedHint();
+                }
+            });
+
             return result;
         });
 
@@ -1196,7 +1999,7 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 _workingConfig.PreemptiveLock.SelectedWiredAdapterId = normalized;
                 OnPropertyChanged();
-                MarkEdited();
+                ScheduleAutoSave(debounced: false);
             }
         }
     }
@@ -1224,33 +2027,50 @@ public sealed class MainWindowViewModel : ObservableObject
         {
             _workingConfig.SpecialNetwork.Rules = saved.SpecialNetwork.Rules;
             _workingConfig.VpnDetection.ProcessRules = saved.VpnDetection.ProcessRules;
+            _workingConfig.PreemptiveLock.KnownVpnExecutablePaths = saved.PreemptiveLock.KnownVpnExecutablePaths.ToList();
+            foreach (var path in saved.PreemptiveLock.KnownVpnExecutablePaths)
+                _removedVpnPaths.Remove(path);
             ReloadRuleEditors();
+            RefreshKnownVpnPrograms(PreemptiveLock, saved.PreemptiveLock.KnownVpnExecutablePaths);
             RefreshAdapterInventory();
+            OnPropertyChanged(nameof(PrimaryCampusSsidsText));
+            OnPropertyChanged(nameof(PrimaryCampusSummaryText));
+            OnPropertyChanged(nameof(HasMultipleSpecialRules));
         }
         finally { _restoringDraft = false; }
     }
 
     public void DiscardPendingChanges()
     {
+        lock (_autoSaveGate)
+        {
+            CancelDebounceTimerLocked();
+            CancelHintTimerLocked();
+            _savedRevision = _draftRevision;
+            _pendingFloatingOpacity = null;
+            _pendingMascotScale = null;
+        }
+
         _restoringDraft = true;
         try
         {
             _workingConfig = _coordinator.CurrentConfig.Clone();
-            _savedRevision = _draftRevision;
-            _savedConflictMode = _workingConfig.ConflictMode;
             UpdateDefenseSummary(_workingConfig);
             ReloadRuleEditors();
             ReplaceCollection(AutoHideRules, _workingConfig.AutoHide.CustomBlockRules.Select(AutoHideAppRuleEditor.FromModel));
-            ExcludedFullscreenProcessesText = string.Join(", ", _workingConfig.AutoHide.ExcludedFullscreenProcesses);
+            _excludedFullscreenProcessesText = string.Join(", ", _workingConfig.AutoHide.ExcludedFullscreenProcesses);
             NewProcessPattern = NewProcessDisplayName = NewAutoHidePattern = NewAutoHideDisplayName = string.Empty;
             NewProcessForceTrigger = false;
             NewAutoHideMatchMode = default;
             _removedVpnPaths.Clear();
+            UpdateMirrorValidationHint = string.Empty;
+            IsAutoSaveError = false;
+            AutoSaveHintText = string.Empty;
+            IsAutoSaveHintVisible = false;
             RefreshKnownVpnPrograms(PreemptiveLock);
             RefreshAdapterInventory();
             _previewFloatingOpacityAction(FloatingOpacity);
-            StatusMessage = "已放弃未保存的更改";
-            // 配置实例已替换，重新读取全部属性（包括滑块、单选项和有线网卡）。
+            StatusMessage = "已恢复已保存配置";
             OnPropertyChanged(string.Empty);
         }
         finally { _restoringDraft = false; }
@@ -1258,13 +2078,13 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public bool IsDarkTheme
     {
-        get => ThemeManager.Mode == AppThemeMode.Dark;
+        get => (System.Windows.Application.Current is not null ? ThemeManager.Mode : _workingConfig.ThemeMode) == AppThemeMode.Dark;
         set { if (value) ChangeTheme(AppThemeMode.Dark); }
     }
 
     public bool IsLightTheme
     {
-        get => ThemeManager.Mode == AppThemeMode.Light;
+        get => (System.Windows.Application.Current is not null ? ThemeManager.Mode : _workingConfig.ThemeMode) == AppThemeMode.Light;
         set { if (value) ChangeTheme(AppThemeMode.Light); }
     }
 
@@ -1274,20 +2094,23 @@ public sealed class MainWindowViewModel : ObservableObject
 
     private void ApplyTheme(AppThemeMode mode)
     {
-        ThemeManager.Apply(mode);
+        _workingConfig.ThemeMode = mode;
+        if (System.Windows.Application.Current is not null)
+            ThemeManager.Apply(mode);
         OnPropertyChanged(nameof(IsLightTheme));
         OnPropertyChanged(nameof(IsDarkTheme));
     }
 
     public async void ChangeTheme(AppThemeMode mode)
     {
-        if (ThemeManager.Mode == mode) return;
+        var currentMode = System.Windows.Application.Current is not null ? ThemeManager.Mode : _workingConfig.ThemeMode;
+        if (currentMode == mode) return;
         var revision = ++_themeRevision;
         ApplyTheme(mode);
         var result = await UpdatePreferenceAsync(config => config.ThemeMode = mode);
         if (revision != _themeRevision) return;
         if (!result.Success) ApplyTheme(_coordinator.CurrentConfig.ThemeMode);
-        StatusMessage = result.Success ? "主题已保存" : $"主题保存失败：{result.Message}";
+        StatusMessage = result.Success ? "主题已自动保存" : $"主题保存失败：{result.Message}";
     }
 
     public void AppendLog(GuardLogEntry entry)
@@ -1323,7 +2146,6 @@ public sealed class MainWindowViewModel : ObservableObject
         AllNetworkAdapters.Clear();
         foreach (var item in items)
         {
-            // 若用户已在当前界面调整过覆写但尚未点击保存，优先显示工作区中的覆写状态
             var pendingOverride = _workingConfig.VpnDetection.AdapterOverrides
                 .FirstOrDefault(o => string.Equals(o.MatchKey, item.Id, StringComparison.OrdinalIgnoreCase)
                                   || string.Equals(o.MatchKey, item.Name, StringComparison.OrdinalIgnoreCase));
@@ -1332,7 +2154,7 @@ public sealed class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 供“一键提取当前连接的网络信息”对话框回填选中项到当前规则。
+    /// 供“一键提取当前连接的网络信息”对话框回填选中项到当前规则并立即自动保存。
     /// </summary>
     public void ApplyCapturedNetworkToSelectedRule(
         IEnumerable<string> ssids,
@@ -1340,56 +2162,76 @@ public sealed class MainWindowViewModel : ObservableObject
         IEnumerable<string> gateways,
         IEnumerable<string> dnsSuffixes)
     {
-        if (SelectedSpecialRule is null)
+        SpecialNetworkRuleEditor rule;
+        _suppressAutoSaveDepth++;
+        try
         {
-            AddSpecialRule();
+            if (SelectedSpecialRule is null)
+            {
+                AddSpecialRule();
+            }
+
+            rule = SelectedSpecialRule!;
+            rule.SsidsText = MergeTokens(rule.SsidsText, ssids);
+            rule.CidrSubnetsText = MergeTokens(rule.CidrSubnetsText, cidrs);
+            rule.DefaultGatewaysText = MergeTokens(rule.DefaultGatewaysText, gateways);
+            rule.DnsSuffixesText = MergeTokens(rule.DnsSuffixesText, dnsSuffixes);
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
         }
 
-        var rule = SelectedSpecialRule!;
-        rule.SsidsText = MergeTokens(rule.SsidsText, ssids);
-        rule.CidrSubnetsText = MergeTokens(rule.CidrSubnetsText, cidrs);
-        rule.DefaultGatewaysText = MergeTokens(rule.DefaultGatewaysText, gateways);
-        rule.DnsSuffixesText = MergeTokens(rule.DnsSuffixesText, dnsSuffixes);
-        StatusMessage = $"已将当前实测网络参数填入规则“{rule.Name}”，点击“保存并应用”立即生效。";
+        OnPropertyChanged(nameof(PrimaryCampusSsidsText));
+        OnPropertyChanged(nameof(PrimaryCampusSummaryText));
+        StatusMessage = $"已将当前实测网络参数填入规则“{rule.Name}”并自动保存。";
+        ScheduleAutoSave(debounced: false);
     }
 
     /// <summary>
-    /// 供“从当前运行进程列表勾选添加”对话框批量添加进程规则。
+    /// 供“从当前运行进程列表勾选添加”对话框批量添加进程规则并立即自动保存。
     /// </summary>
     public void AddSelectedProcesses(IEnumerable<RunningProcessCandidate> selected)
     {
         int added = 0;
-        foreach (var item in selected)
+        _suppressAutoSaveDepth++;
+        try
         {
-            var pattern = item.ProcessName.Trim();
-            if (string.IsNullOrWhiteSpace(pattern))
+            foreach (var item in selected)
             {
-                continue;
-            }
+                var pattern = item.ProcessName.Trim();
+                if (string.IsNullOrWhiteSpace(pattern))
+                    continue;
 
-            bool exists = ProcessRules.Any(r =>
-                string.Equals(r.Pattern.Trim(), pattern, StringComparison.OrdinalIgnoreCase));
-            if (exists)
-            {
-                continue;
-            }
+                bool exists = ProcessRules.Any(r =>
+                    string.Equals(r.Pattern.Trim(), pattern, StringComparison.OrdinalIgnoreCase));
+                if (exists)
+                    continue;
 
-            ProcessRules.Add(new VpnProcessRuleEditor
-            {
-                Pattern = pattern,
-                DisplayName = string.IsNullOrWhiteSpace(item.SampleWindowTitle)
-                    ? pattern
-                    : $"{pattern} ({item.SampleWindowTitle})",
-                Enabled = true,
-                ForceTriggerByProcess = false,
-                IsBuiltIn = false
-            });
-            added++;
+                ProcessRules.Add(new VpnProcessRuleEditor
+                {
+                    Pattern = pattern,
+                    DisplayName = string.IsNullOrWhiteSpace(item.SampleWindowTitle)
+                        ? pattern
+                        : $"{pattern} ({item.SampleWindowTitle})",
+                    Enabled = true,
+                    ForceTriggerByProcess = false,
+                    IsBuiltIn = false
+                });
+                added++;
+            }
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
         }
 
         StatusMessage = added > 0
-            ? $"已添加 {added} 个进程规则，点击“保存并应用”生效。"
+            ? $"已添加 {added} 个进程规则并自动保存。"
             : "所选进程均已在监控名单中。";
+
+        if (added > 0)
+            ScheduleAutoSave(debounced: false);
     }
 
     public CurrentNetworkProfileSnapshot CaptureCurrentPhysicalNetworks() =>
@@ -1416,8 +2258,20 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void AddSelectedAutoHideProcesses(IEnumerable<RunningProcessCandidate> candidates)
     {
-        int added = candidates.Count(candidate => AddAutoHideRule(candidate.ProcessName, string.Empty, NewAutoHideMatchMode));
-        StatusMessage = added > 0 ? $"已添加 {added} 个隐藏软件，保存后生效。" : "所选软件已在名单中。";
+        int added;
+        _suppressAutoSaveDepth++;
+        try
+        {
+            added = candidates.Count(candidate => AddAutoHideRule(candidate.ProcessName, string.Empty, NewAutoHideMatchMode));
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
+        }
+
+        StatusMessage = added > 0 ? $"已添加 {added} 个隐藏软件并自动保存。" : "所选软件已在名单中。";
+        if (added > 0)
+            ScheduleAutoSave(debounced: false);
     }
 
     public void AddSelectedFullscreenExclusions(IEnumerable<RunningProcessCandidate> candidates)
@@ -1425,7 +2279,21 @@ public sealed class MainWindowViewModel : ObservableObject
         var names = SplitFullscreenExclusions().Concat(candidates.Select(candidate => candidate.ProcessName))
             .Select(AppConfig.NormalizeAutoHideProcessName).Where(name => name.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase);
-        ExcludedFullscreenProcessesText = string.Join(", ", names);
+        var next = string.Join(", ", names);
+        if (string.Equals(_excludedFullscreenProcessesText, next, StringComparison.Ordinal))
+            return;
+
+        _suppressAutoSaveDepth++;
+        try
+        {
+            ExcludedFullscreenProcessesText = next;
+        }
+        finally
+        {
+            _suppressAutoSaveDepth--;
+        }
+
+        ScheduleAutoSave(debounced: false);
     }
 
     private IEnumerable<string> SplitFullscreenExclusions() =>
@@ -1444,7 +2312,7 @@ public sealed class MainWindowViewModel : ObservableObject
             return;
         }
         NewAutoHidePattern = NewAutoHideDisplayName = string.Empty;
-        StatusMessage = "已添加隐藏软件，保存后生效。";
+        StatusMessage = "已添加隐藏软件并自动保存。";
     }
 
     private bool AddAutoHideRule(string pattern, string displayName, AutoHideAppMatchMode mode)
@@ -1511,22 +2379,33 @@ public sealed class MainWindowViewModel : ObservableObject
         NewProcessPattern = string.Empty;
         NewProcessDisplayName = string.Empty;
         NewProcessForceTrigger = false;
-        StatusMessage = $"已添加进程规则“{pattern}”，请点击保存生效。";
+        StatusMessage = $"已添加进程规则“{pattern}”并自动保存。";
     }
 
     private void RestoreDefaultProcessRules()
     {
         var defaults = AppConfig.CreateDefaultProcessRules();
         int added = 0;
-        foreach (var item in defaults)
+        _suppressAutoSaveDepth++;
+        try
         {
-            if (!ProcessRules.Any(p => string.Equals(p.Pattern, item.Pattern, StringComparison.OrdinalIgnoreCase)))
+            foreach (var item in defaults)
             {
-                ProcessRules.Add(VpnProcessRuleEditor.FromModel(item));
-                added++;
+                if (!ProcessRules.Any(p => string.Equals(p.Pattern, item.Pattern, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ProcessRules.Add(VpnProcessRuleEditor.FromModel(item));
+                    added++;
+                }
             }
         }
-        StatusMessage = added > 0 ? $"已补全 {added} 条内置 VPN 进程预设，请点击保存生效。" : "内置预设已完整存在。";
+        finally
+        {
+            _suppressAutoSaveDepth--;
+        }
+
+        StatusMessage = added > 0 ? $"已补全 {added} 条内置 VPN 进程预设并自动保存。" : "内置预设已完整存在。";
+        if (added > 0)
+            ScheduleAutoSave(debounced: false);
     }
 
     private void SetAdapterOverride(object? parameter)
@@ -1537,7 +2416,7 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         var (row, action) = tuple;
-        if (row.CurrentOverride != action) MarkEdited();
+        bool changed = row.CurrentOverride != action;
         row.CurrentOverride = action;
 
         _workingConfig.VpnDetection.AdapterOverrides.RemoveAll(o =>
@@ -1554,55 +2433,24 @@ public sealed class MainWindowViewModel : ObservableObject
             });
         }
 
-        StatusMessage = $"已将网卡“{row.Name}”标记为“{row.OverrideDisplayText}”，点击保存生效。";
+        StatusMessage = $"已将网卡“{row.Name}”标记为“{row.OverrideDisplayText}”并自动保存。";
+        if (changed)
+            ScheduleAutoSave(debounced: false);
     }
 
-    public Task SaveCurrentConfigAsync() => SaveConfigAsync();
-
-    private async Task SaveConfigAsync()
-    {
-        long revision = _draftRevision;
-        var result = await WriteAsync(() =>
-        {
-            revision = _draftRevision;
-            if (!TryGetUpdateSettings(out var update, out var error))
-            {
-                UpdateStatusText = error!;
-                return Task.FromResult(OperationResult.Fail(error!));
-            }
-            var latest = _coordinator.CurrentConfig;
-            var draft = _workingConfig.Clone();
-            update.SkippedVersion = latest.Update.SkippedVersion;
-            draft.Update = update;
-            draft.ThemeMode = latest.ThemeMode;
-            draft.AutoStartEnabled = latest.AutoStartEnabled;
-            draft.HasCompletedOnboarding = latest.HasCompletedOnboarding;
-            draft.FloatingWindow = latest.FloatingWindow;
-            draft.SpecialNetwork.Rules = SpecialNetworkRules.Select(r => r.ToModel()).ToList();
-            draft.VpnDetection.ProcessRules = ProcessRules.Select(p => p.ToModel()).ToList();
-            draft.AutoHide.CustomBlockRules = AutoHideRules.Select(rule => rule.ToModel()).ToList();
-            draft.AutoHide.ExcludedFullscreenProcesses = SplitFullscreenExclusions().ToList();
-            draft.AutoHideOnFullscreen = draft.AutoHide.HideOnFullscreenOrGame;
-            draft.Normalize();
-            return _coordinator.UpdateConfigAsync(draft, removedVpnPaths: _removedVpnPaths.ToArray());
-        });
-        if (result.Success)
-        {
-            _savedRevision = revision;
-            if (revision == _draftRevision)
-                _removedVpnPaths.Clear();
-            var saved = _coordinator.CurrentConfig;
-            RefreshKnownVpnPrograms(PreemptiveLock, saved.PreemptiveLock.KnownVpnExecutablePaths);
-            _savedConflictMode = saved.ConflictMode;
-            UpdateDefenseSummary(saved);
-            OnPropertyChanged(nameof(HasPendingChanges));
-        }
-        StatusMessage = result.Success ? result.Message : $"保存失败：{result.Message}";
-        RefreshAdapterInventory();
-    }
+    /// <summary>兼容入口：委托到全局串行自动保存 Flush。</summary>
+    public Task SaveCurrentConfigAsync() => FlushAutoSaveAsync();
 
     public Task<OperationResult> SetAutoStartAsync(bool enabled) =>
-        WriteAsync(() => _coordinator.SetAutoStartAsync(enabled));
+        WriteAsync(async () =>
+        {
+            var result = await _coordinator.SetAutoStartAsync(enabled).ConfigureAwait(false);
+            if (!result.Success)
+                ShowSaveErrorHint(result.Message);
+            else if (!HasUpdateMirrorValidationHint)
+                ShowSavedHint();
+            return result;
+        });
 
     private async Task ToggleAutoStartAsync()
     {

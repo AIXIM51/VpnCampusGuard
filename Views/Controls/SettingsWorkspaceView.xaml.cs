@@ -25,6 +25,41 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
         };
     }
 
+    public void CommitPendingEdits()
+    {
+        if (ProcessRulesGrid.IsLoaded)
+            ProcessRulesGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Row, exitEditingMode: true);
+        if (AutoHideRulesGrid.IsLoaded)
+            AutoHideRulesGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Row, exitEditingMode: true);
+    }
+
+    private void OnWorkspaceLostKeyboardFocus(object sender, System.Windows.Input.KeyboardFocusChangedEventArgs e)
+    {
+        if (e.OldFocus is System.Windows.Controls.TextBox
+            or System.Windows.Controls.Slider
+            or System.Windows.Controls.Primitives.Thumb)
+        {
+            if (DataContext is MainWindowViewModel vm)
+            {
+                _ = vm.FlushAutoSaveAsync();
+            }
+        }
+    }
+
+    private void OnDataGridCellEditEnding(object? sender, System.Windows.Controls.DataGridCellEditEndingEventArgs e)
+    {
+        if (e.EditAction != System.Windows.Controls.DataGridEditAction.Commit)
+            return;
+
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (DataContext is MainWindowViewModel vm)
+            {
+                _ = vm.FlushAutoSaveAsync();
+            }
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
     private void OnResetMascotScaleClick(object sender, RoutedEventArgs e) => ViewModel.MascotScale = 1.0;
     private void OnOpenMascotSoundDirectoryClick(object sender, RoutedEventArgs e) => ViewModel.OpenMascotSoundDirectory();
 
@@ -41,7 +76,13 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
 
     private void OnPageChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (!ReferenceEquals(sender, e.OriginalSource) || !IsVisible) return;
+        if (!ReferenceEquals(sender, e.OriginalSource)) return;
+        CommitPendingEdits();
+        if (DataContext is MainWindowViewModel vm)
+        {
+            _ = vm.FlushAutoSaveAsync();
+        }
+        if (!IsVisible) return;
         RevealSelectedTab();
         if (SystemParameters.ClientAreaAnimation && Sections.SelectedContent is FrameworkElement page)
         {
@@ -78,21 +119,34 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
 
     private void OnPickRunningVpnFirewallProgramsClick(object sender, RoutedEventArgs e)
     {
-        var dialog = new ProcessPickerDialog(ViewModel.GetVpnFirewallCandidates(), "选择要记住的 VPN 程序",
-            "只勾选需要在校园网内禁止联网的 VPN 程序。可按程序名或文件位置搜索。",
-            "记住所选程序", "已记住") { Owner = Window.GetWindow(this) };
+        var dialog = new ProcessPickerDialog(
+            ViewModel.GetVpnFirewallCandidates(),
+            "选择常用的 VPN 软件",
+            "勾选后将同时用于连校园网自动禁联网与 VPN 冲突识别，无需重复设置。可按软件名或文件位置搜索。",
+            "添加所选软件",
+            "已记住")
+        {
+            Owner = Window.GetWindow(this)
+        };
         if (dialog.ShowDialog() == true && dialog.SelectedCandidates.Count > 0)
-            ViewModel.AddKnownVpnPrograms(dialog.SelectedCandidates.Select(candidate => candidate.ExecutablePath));
+        {
+            ViewModel.AddUnifiedVpnPrograms(dialog.SelectedCandidates);
+        }
     }
 
     private void OnPickVpnExecutableClick(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择 VPN 程序", Filter = "可执行程序 (*.exe)|*.exe", CheckFileExists = true, Multiselect = true
+            Title = "选择 VPN 程序",
+            Filter = "可执行程序 (*.exe)|*.exe",
+            CheckFileExists = true,
+            Multiselect = true
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true)
-            ViewModel.AddKnownVpnPrograms(dialog.FileNames);
+        {
+            ViewModel.AddUnifiedVpnExecutables(dialog.FileNames);
+        }
     }
 
     private void OnRemoveKnownVpnProgramClick(object sender, RoutedEventArgs e)
@@ -105,19 +159,35 @@ public partial class SettingsWorkspaceView : System.Windows.Controls.UserControl
     {
         var candidates = ViewModel.GetAutoHideProcessCandidates(forExclusions: false);
         var mode = ViewModel.AutoHideMatchModeOptions.First(option => option.Value == ViewModel.NewAutoHideMatchMode).Label;
-        var dialog = new ProcessPickerDialog(candidates, "选择要加入隐藏名单的软件",
-            $"可按程序名、窗口标题或文件位置搜索。本次加入的软件将设为「{mode}」，添加后可以逐条修改。",
-            "添加所选软件", "已添加") { Owner = Window.GetWindow(this) };
+        var dialog = new ProcessPickerDialog(
+            candidates,
+            "选择要加入免打扰名单的软件",
+            $"可按程序名、窗口标题或文件位置搜索。本次加入的软件将设为「{mode}」，添加后可在高级细项中逐条修改。",
+            "添加所选软件",
+            "已添加")
+        {
+            Owner = Window.GetWindow(this)
+        };
         if (dialog.ShowDialog() == true && dialog.SelectedCandidates.Count > 0)
+        {
+            if (!ViewModel.EnableCustomBlockList)
+                ViewModel.EnableCustomBlockList = true;
             ViewModel.AddSelectedAutoHideProcesses(dialog.SelectedCandidates);
+        }
     }
 
     private void OnPickFullscreenExclusionsClick(object sender, RoutedEventArgs e)
     {
         var candidates = ViewModel.GetAutoHideProcessCandidates(forExclusions: true);
-        var dialog = new ProcessPickerDialog(candidates, "选择全屏时不用自动隐藏的软件",
+        var dialog = new ProcessPickerDialog(
+            candidates,
+            "选择全屏时不用自动隐藏的软件",
             "可按程序名、窗口标题或文件位置搜索。选中的软件会加入排除白名单。",
-            "添加到排除白名单", "已添加") { Owner = Window.GetWindow(this) };
+            "添加到排除白名单",
+            "已添加")
+        {
+            Owner = Window.GetWindow(this)
+        };
         if (dialog.ShowDialog() == true && dialog.SelectedCandidates.Count > 0)
             ViewModel.AddSelectedFullscreenExclusions(dialog.SelectedCandidates);
     }
